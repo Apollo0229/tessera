@@ -1,4 +1,4 @@
-import type { Dataset, SortDirection } from "@tessera/grid";
+import { sortInput, type EditStore, type SortDirection } from "@tessera/grid";
 import type { SortRequest, SortResponse } from "./protocol.ts";
 
 let worker: Worker | null = null;
@@ -17,19 +17,15 @@ function getWorker(): Worker {
 }
 
 /**
- * Sorts one column in the worker. Only that column is copied across (8 MB for a
- * million numbers, 2 MB for coded text), and the resulting order comes back as a
- * transferred buffer, so nothing large is cloned on the way back.
+ * Sorts one column in the worker, edits included. Only that column is copied
+ * across (8 MB for a million numbers, 4 MB of text codes), and both the copy and
+ * the resulting order are transferred rather than cloned.
  */
-export function sortColumn(dataset: Dataset, col: number, direction: SortDirection): Promise<SortResponse> {
-  const column = dataset.data[col];
-  if (!column) return Promise.reject(new Error(`No column ${col}`));
+export function sortColumn(edits: EditStore, col: number, direction: SortDirection): Promise<SortResponse> {
+  const input = sortInput(edits, col);
   const id = nextId++;
-  const request: SortRequest =
-    column.kind === "numeric"
-      ? { id, kind: "number", values: column.values.slice(), direction }
-      : { id, kind: "code", codes: column.codes.slice(), labels: column.labels, direction };
-  const transfer = request.kind === "number" ? [request.values.buffer] : [request.codes.buffer];
+  const request: SortRequest = { id, input, direction };
+  const transfer = input.kind === "number" ? [input.values.buffer] : [input.codes.buffer];
   return new Promise((resolve) => {
     pending.set(id, resolve);
     getWorker().postMessage(request, transfer);
