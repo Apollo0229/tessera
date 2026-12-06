@@ -1,6 +1,6 @@
-import { useMemo, useRef, useState } from "react";
-import { generateDataset } from "@tessera/grid";
-import { Grid, type SortState } from "./grid/Grid.tsx";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { EditStore, generateDataset, History } from "@tessera/grid";
+import { Grid, type GridHandle, type SortState } from "./grid/Grid.tsx";
 import { FpsMeter } from "./perf/FpsMeter.tsx";
 import { sortColumn } from "./sort/sortClient.ts";
 
@@ -14,6 +14,13 @@ export function App() {
     const dataset = generateDataset(rowCount);
     return { dataset, generatedMs: performance.now() - started };
   }, [rowCount]);
+  // Edits belong to one dataset; a new row count starts with a clean slate.
+  const { edits, history } = useMemo(() => {
+    const edits = new EditStore(dataset);
+    return { edits, history: new History(edits) };
+  }, [dataset]);
+  useSyncExternalStore(edits.subscribe, () => edits.version);
+  const grid = useRef<GridHandle>(null);
 
   const [sort, setSort] = useState<SortState>(null);
   const [order, setOrder] = useState<Uint32Array | null>(null);
@@ -21,9 +28,14 @@ export function App() {
   const [sortedMs, setSortedMs] = useState<number | null>(null);
   // Only the latest request may apply; a slow sort finishing late is ignored.
   const latest = useRef(0);
+  // The sort most recently asked for, which may still be running. Header clicks
+  // cycle from this, so quick repeated clicks don't repeat the same step.
+  const requested = useRef<SortState>(null);
 
   const changeSize = (n: number) => {
+    if (n !== rowCount && edits.size > 0 && !window.confirm(`Switching size discards your ${edits.size} edited cells. Continue?`)) return;
     latest.current++;
+    requested.current = null;
     setRowCount(n);
     setSort(null);
     setOrder(null);
@@ -33,7 +45,9 @@ export function App() {
 
   const onSort = (col: number) => {
     // Cycle: ascending → descending → original order.
-    const direction = sort?.col !== col ? "asc" : sort.direction === "asc" ? "desc" : null;
+    const current = requested.current;
+    const direction = current?.col !== col ? "asc" : current.direction === "asc" ? "desc" : null;
+    requested.current = direction ? { col, direction } : null;
     const request = ++latest.current;
     if (!direction) {
       setSort(null);
@@ -42,13 +56,19 @@ export function App() {
       return;
     }
     setPendingSortCol(col);
-    void sortColumn(dataset, col, direction).then(({ order, ms }) => {
+    void sortColumn(edits, col, direction).then(({ order, ms }) => {
       if (request !== latest.current) return;
       setOrder(order);
       setSort({ col, direction });
       setSortedMs(ms);
       setPendingSortCol(null);
     });
+  };
+
+  const discard = () => {
+    if (!window.confirm(`Discard all ${edits.size} edited cells? This can't be undone.`)) return;
+    history.clear();
+    edits.clear();
   };
 
   return (
@@ -59,8 +79,8 @@ export function App() {
             <Logo /> Tessera
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            A million-row data grid in the browser. Smooth scrolling, sorting off the main thread, and full keyboard and
-            screen-reader support.
+            A million-row data grid in the browser. Edit, select, copy and paste like a spreadsheet, with smooth scrolling and
+            full keyboard and screen-reader support.
           </p>
         </div>
         <FpsMeter />
@@ -82,17 +102,71 @@ export function App() {
             </button>
           ))}
         </div>
+
+        <div role="group" aria-label="Edit history" className="inline-flex gap-1">
+          <ToolButton onClick={() => grid.current?.undo()} disabled={!history.undoLabel} title={history.undoLabel ? `Undo ${history.undoLabel} (Ctrl+Z)` : "Nothing to undo"}>
+            ↶ Undo
+          </ToolButton>
+          <ToolButton onClick={() => grid.current?.redo()} disabled={!history.redoLabel} title={history.redoLabel ? `Redo ${history.redoLabel} (Ctrl+Y)` : "Nothing to redo"}>
+            ↷ Redo
+          </ToolButton>
+          <ToolButton onClick={discard} disabled={edits.size === 0} title="Put every cell back to its generated value">
+            Discard edits
+          </ToolButton>
+        </div>
+
+        <Stat label="Edited cells" value={edits.size.toLocaleString("en-US")} />
         <Stat label="Generated" value={`${Math.round(generatedMs)} ms`} />
         <Stat label="Last sort (Web Worker)" value={sortedMs === null ? "—" : `${Math.round(sortedMs)} ms`} />
-        <span className="text-xs text-slate-500">
-          Keys: arrows, Page Up/Down, Home/End, Ctrl+Home/End. Enter on a column header sorts.
-        </span>
       </div>
 
       <main className="min-h-0 flex-1">
-        <Grid dataset={dataset} order={order} sort={sort} pendingSortCol={pendingSortCol} onSort={onSort} />
+        <Grid
+          ref={grid}
+          dataset={dataset}
+          edits={edits}
+          history={history}
+          order={order}
+          sort={sort}
+          pendingSortCol={pendingSortCol}
+          onSort={onSort}
+        />
       </main>
+
+      <details className="text-xs text-slate-500">
+        <summary className="cursor-pointer select-none font-medium text-slate-600">Keyboard shortcuts</summary>
+        <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
+          <dt className="font-mono">Arrows, Page Up/Down, Home/End, Ctrl+Home/End</dt>
+          <dd>Move</dd>
+          <dt className="font-mono">Shift + any move, Shift+click, drag</dt>
+          <dd>Select a range</dd>
+          <dt className="font-mono">Type, Enter, F2, double-click</dt>
+          <dd>Edit (Enter/Tab saves and moves, Escape cancels)</dd>
+          <dt className="font-mono">Ctrl+C, Ctrl+X, Ctrl+V</dt>
+          <dd>Copy, cut, paste (works with Excel and Google Sheets)</dd>
+          <dt className="font-mono">Delete, Backspace</dt>
+          <dd>Clear the selection</dd>
+          <dt className="font-mono">Ctrl+Z, Ctrl+Y</dt>
+          <dd>Undo, redo</dd>
+          <dt className="font-mono">Ctrl+A</dt>
+          <dd>Select all</dd>
+          <dt className="font-mono">Enter on a header</dt>
+          <dd>Sort</dd>
+        </dl>
+      </details>
     </div>
+  );
+}
+
+function ToolButton({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return (
+    <button
+      type="button"
+      {...props}
+      className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-40"
+    >
+      {children}
+    </button>
   );
 }
 
