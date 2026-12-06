@@ -1,4 +1,5 @@
 import type { EditStore } from "./edits.ts";
+import { isFormula } from "./values.ts";
 
 export type SortDirection = "asc" | "desc";
 
@@ -57,7 +58,8 @@ export type SortInput =
 
 /**
  * Copies a column and writes the edit layer into the copy, so sorting sees what
- * the grid shows. Only edited cells are visited after the copy, not every row.
+ * the grid shows (formula results included). Only edited cells are visited after
+ * the copy, not every row.
  */
 export function sortInput(store: EditStore, col: number): SortInput {
   const column = store.dataset.data[col];
@@ -66,7 +68,12 @@ export function sortInput(store: EditStore, col: number): SortInput {
 
   if (column.kind === "numeric") {
     const values = column.values.slice();
-    if (edits) for (const [row, value] of edits) values[row] = typeof value === "number" ? value : NaN;
+    if (edits) {
+      for (const [row, input] of edits) {
+        const value = isFormula(input) ? store.read(row, col) : input;
+        values[row] = typeof value === "number" ? value : NaN;
+      }
+    }
     return { kind: "number", values };
   }
 
@@ -74,7 +81,8 @@ export function sortInput(store: EditStore, col: number): SortInput {
   const labels = [...column.labels];
   if (edits) {
     const codeOf = new Map(labels.map((label, code) => [label, code]));
-    for (const [row, value] of edits) {
+    for (const [row, input] of edits) {
+      const value = isFormula(input) ? store.read(row, col) : input;
       const label = value === null ? "" : String(value);
       let code = codeOf.get(label);
       if (code === undefined) {

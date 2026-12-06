@@ -1,8 +1,14 @@
 import { getBaseValue, type Dataset } from "./dataset.ts";
-import type { CellValue } from "./values.ts";
+import { isErrorValue, type FormulaResult, type ResultUpdate } from "./formula/engine.ts";
+import { isFormula, sameInput, type CellInput, type CellValue } from "./values.ts";
 
-/** One cell to change. `value: undefined` restores the generated value. */
-export type CellChange = { row: number; col: number; value: CellValue | undefined };
+/** One cell to change: a value or a formula. `value: undefined` restores the generated value. */
+export type CellChange = { row: number; col: number; value: CellInput | undefined };
+
+/** Changes as applied, or null when everything was cleared. */
+export type ChangeListener = (changes: readonly CellChange[] | null) => void;
+
+export type FormulaState = "pending" | "error" | "ok";
 
 /**
  * Edits live in a layer over the generated data instead of being written into it:
@@ -12,10 +18,14 @@ export type CellChange = { row: number; col: number; value: CellValue | undefine
  */
 export class EditStore {
   readonly dataset: Dataset;
-  #columns = new Map<number, Map<number, CellValue>>();
+  #columns = new Map<number, Map<number, CellInput>>();
+  /** Results computed (elsewhere, by the formula engine) for formula cells. */
+  #results = new Map<number, Map<number, FormulaResult>>();
   #size = 0;
+  #formulas = 0;
   #version = 0;
   #listeners = new Set<() => void>();
+  #changeListeners = new Set<ChangeListener>();
 
   constructor(dataset: Dataset) {
     this.dataset = dataset;
@@ -31,8 +41,13 @@ export class EditStore {
     return this.#size;
   }
 
-  /** The edited value, or undefined when the cell is unedited. */
-  get(row: number, col: number): CellValue | undefined {
+  /** How many edited cells hold a formula. */
+  get formulaCount() {
+    return this.#formulas;
+  }
+
+  /** What the cell was set to (a value or a formula), or undefined when it is unedited. */
+  get(row: number, col: number): CellInput | undefined {
     return this.#columns.get(col)?.get(row);
   }
 
@@ -40,15 +55,36 @@ export class EditStore {
     return this.#columns.get(col)?.has(row) ?? false;
   }
 
-  /** The value the cell shows: the edit if there is one, otherwise the generated value. */
+  /**
+   * The value the cell shows: the edit if there is one, otherwise the generated
+   * value. A formula cell shows its result: an error as its code ("#DIV/0!"), and
+   * null until the result arrives.
+   */
   read(row: number, col: number): CellValue {
     const edited = this.#columns.get(col)?.get(row);
-    return edited !== undefined ? edited : getBaseValue(this.dataset, col, row);
+    if (edited === undefined) return getBaseValue(this.dataset, col, row);
+    if (!isFormula(edited)) return edited;
+    const result = this.#results.get(col)?.get(row);
+    return result === undefined ? null : isErrorValue(result) ? result.error : result;
   }
 
-  /** Every edited cell of one column, for sorting. */
-  column(col: number): ReadonlyMap<number, CellValue> | undefined {
+  /** For a formula cell, whether its result is waiting, an error, or fine; undefined for other cells. */
+  formulaState(row: number, col: number): FormulaState | undefined {
+    if (!isFormula(this.#columns.get(col)?.get(row))) return undefined;
+    const result = this.#results.get(col)?.get(row);
+    return result === undefined ? "pending" : isErrorValue(result) ? "error" : "ok";
+  }
+
+  /** Every edited cell of one column, for sorting. Formula inputs, not results: use read() for those. */
+  column(col: number): ReadonlyMap<number, CellInput> | undefined {
     return this.#columns.get(col);
+  }
+
+  /** Every edit as a change, e.g. to bring a newly started formula worker up to date. */
+  changes(): CellChange[] {
+    const out: CellChange[] = [];
+    for (const [col, column] of this.#columns) for (const [row, value] of column) out.push({ row, col, value });
+    return out;
   }
 
   /**
@@ -58,9 +94,13 @@ export class EditStore {
   apply(changes: readonly CellChange[]): void {
     for (const { row, col, value } of changes) {
       let column = this.#columns.get(col);
-      const had = column?.has(row) ?? false;
+      const previous = column?.get(row);
+      if (isFormula(previous)) {
+        this.#formulas--;
+        this.#results.get(col)?.delete(row);
+      }
       if (value === undefined || value === getBaseValue(this.dataset, col, row)) {
-        if (had) {
+        if (previous !== undefined) {
           column!.delete(row);
           this.#size--;
         }
@@ -68,29 +108,56 @@ export class EditStore {
       }
       if (!column) this.#columns.set(col, (column = new Map()));
       column.set(row, value);
-      if (!had) this.#size++;
+      if (previous === undefined) this.#size++;
+      if (isFormula(value)) this.#formulas++;
     }
-    this.#version++;
-    for (const listener of this.#listeners) listener();
+    this.#notify();
+    for (const listener of this.#changeListeners) listener(changes);
+  }
+
+  /** Stores results computed for formula cells. Results for cells that no longer hold a formula are dropped. */
+  setResults(updates: readonly ResultUpdate[]): void {
+    if (updates.length === 0) return;
+    for (const { row, col, result } of updates) {
+      if (!isFormula(this.#columns.get(col)?.get(row))) continue;
+      let column = this.#results.get(col);
+      if (!column) this.#results.set(col, (column = new Map()));
+      column.set(row, result);
+    }
+    this.#notify();
   }
 
   clear(): void {
     this.#columns.clear();
+    this.#results.clear();
     this.#size = 0;
-    this.#version++;
-    for (const listener of this.#listeners) listener();
+    this.#formulas = 0;
+    this.#notify();
+    for (const listener of this.#changeListeners) listener(null);
   }
 
+  /** For rendering: called after any change, results included. */
   subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   };
+
+  /** For the formula engine (and later, collaborators): called with the edits themselves. */
+  subscribeChanges(listener: ChangeListener): () => void {
+    this.#changeListeners.add(listener);
+    return () => this.#changeListeners.delete(listener);
+  }
+
+  #notify(): void {
+    this.#version++;
+    for (const listener of this.#listeners) listener();
+  }
 }
 
 /** A recorded change: what each cell was before and after. */
 export type Transaction = {
   label: string;
-  cells: { row: number; col: number; before: CellValue | undefined; after: CellValue | undefined }[];
+  cells: { row: number; col: number; before: CellInput | undefined; after: CellInput | undefined }[];
 };
 
 /**
@@ -114,7 +181,7 @@ export class History {
     for (const { row, col, value } of changes) {
       const before = this.#store.get(row, col);
       const after = value === undefined || value === getBaseValue(this.#store.dataset, col, row) ? undefined : value;
-      if (before !== after) cells.push({ row, col, before, after });
+      if (!sameInput(before, after)) cells.push({ row, col, before, after });
     }
     if (cells.length === 0) return null;
     this.#store.apply(cells.map(({ row, col, after }) => ({ row, col, value: after })));

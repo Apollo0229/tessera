@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditStore, generateDataset, History } from "@tessera/grid";
 import { Grid, type GridHandle, type SortState } from "./grid/Grid.tsx";
+import { connectFormulas, type RecalcStats } from "./formulas/formulaClient.ts";
 import { FpsMeter } from "./perf/FpsMeter.tsx";
 import { sortColumn } from "./sort/sortClient.ts";
 
@@ -21,6 +22,12 @@ export function App() {
   }, [dataset]);
   useSyncExternalStore(edits.subscribe, () => edits.version);
   const grid = useRef<GridHandle>(null);
+  // One formula worker per dataset, kept in step with the edits.
+  const [recalc, setRecalc] = useState<RecalcStats | null>(null);
+  useEffect(() => {
+    setRecalc(null);
+    return connectFormulas(edits, setRecalc);
+  }, [edits]);
 
   const [sort, setSort] = useState<SortState>(null);
   const [order, setOrder] = useState<Uint32Array | null>(null);
@@ -79,8 +86,9 @@ export function App() {
             <Logo /> Tessera
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            A million-row data grid in the browser. Edit, select, copy and paste like a spreadsheet, with smooth scrolling and
-            full keyboard and screen-reader support.
+            A million-row data grid in the browser. Edit, copy and paste like a spreadsheet, write formulas such as{" "}
+            <code className="rounded bg-white px-1 font-mono text-[13px] text-slate-800">=SUM(F:F)</code> that recalculate in a
+            background thread, and scroll smoothly with full keyboard and screen-reader support.
           </p>
         </div>
         <FpsMeter />
@@ -116,6 +124,15 @@ export function App() {
         </div>
 
         <Stat label="Edited cells" value={edits.size.toLocaleString("en-US")} />
+        <Stat label="Formulas" value={edits.formulaCount.toLocaleString("en-US")} />
+        <Stat
+          label="Last recalc (Web Worker)"
+          value={
+            recalc
+              ? `${recalc.ms < 1 ? "<1" : Math.round(recalc.ms)} ms, ${recalc.evaluated.toLocaleString("en-US")} cell${recalc.evaluated === 1 ? "" : "s"}`
+              : "—"
+          }
+        />
         <Stat label="Generated" value={`${Math.round(generatedMs)} ms`} />
         <Stat label="Last sort (Web Worker)" value={sortedMs === null ? "—" : `${Math.round(sortedMs)} ms`} />
       </div>
@@ -144,6 +161,8 @@ export function App() {
           <dd>Edit (Enter/Tab saves and moves, Escape cancels)</dd>
           <dt className="font-mono">Ctrl+C, Ctrl+X, Ctrl+V</dt>
           <dd>Copy, cut, paste (works with Excel and Google Sheets)</dd>
+          <dt className="font-mono">Ctrl+D</dt>
+          <dd>Fill down from the top row of the selection (formulas adjust, as in Excel)</dd>
           <dt className="font-mono">Delete, Backspace</dt>
           <dd>Clear the selection</dd>
           <dt className="font-mono">Ctrl+Z, Ctrl+Y</dt>
@@ -153,6 +172,31 @@ export function App() {
           <dt className="font-mono">Enter on a header</dt>
           <dd>Sort</dd>
         </dl>
+      </details>
+
+      <details className="-mt-2 text-xs text-slate-500">
+        <summary className="cursor-pointer select-none font-medium text-slate-600">Formulas</summary>
+        <div className="mt-2 space-y-2">
+          <p>
+            Start a cell with <span className="font-mono">=</span>. Columns are lettered A to J and a row number is the payment&apos;s
+            number, so <span className="font-mono">F12</span> is the amount of PAY-0000012 wherever sorting puts it.{" "}
+            <span className="font-mono">$F$1</span> stays fixed when a formula is filled or pasted; ranges look like{" "}
+            <span className="font-mono">F1:F100</span> or <span className="font-mono">F:F</span> for a whole column.
+          </p>
+          <p>Try:</p>
+          <ul className="grid gap-1 font-mono sm:grid-cols-2">
+            <li>=SUM(F:F)</li>
+            <li>=COUNTIF(H:H, &quot;Flagged&quot;)</li>
+            <li>=SUMIF(H:H, &quot;Flagged&quot;, F:F)</li>
+            <li>=ROUND(F1*0.029, 2) in Fee, then Ctrl+D</li>
+            <li>=IF(I1&gt;80, &quot;Flagged&quot;, &quot;Settled&quot;) in Status</li>
+            <li>=B1+30 in Date</li>
+          </ul>
+          <p className="font-mono">
+            SUM AVERAGE MIN MAX COUNT COUNTA COUNTIF SUMIF AVERAGEIF IF IFERROR AND OR NOT ROUND ABS CONCAT LEN UPPER LOWER TRIM
+            DATE YEAR MONTH DAY · + − * / ^ &amp; = &lt;&gt; &lt; &gt; &lt;= &gt;= %
+          </p>
+        </div>
       </details>
     </div>
   );

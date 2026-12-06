@@ -1,8 +1,8 @@
 # Tessera
 
-A million-row data grid in the browser that you edit like a spreadsheet, built to stay smooth, keyboard-friendly and screen-reader friendly at that size. Real-time multi-user editing is next on the roadmap.
+A million-row data grid in the browser that you edit like a spreadsheet, with formulas computed in a background thread, built to stay smooth, keyboard-friendly and screen-reader friendly at that size. Real-time multi-user editing is next on the roadmap.
 
-> Work in progress. The grid and editing are in place; formulas and collaboration are coming.
+> Work in progress. The grid, editing and formulas are in place; collaboration is coming.
 
 ## What works today
 
@@ -15,6 +15,9 @@ A million-row data grid in the browser that you edit like a spreadsheet, built t
 - **Selection, copy, cut and paste.** Shift+arrows, Shift+click, drag, Ctrl+A. The clipboard speaks tab-separated text, so blocks copy to and from Excel and Google Sheets; one value pasted over a selection fills it. Invalid or read-only cells in a paste are skipped and reported, not silently dropped.
 - **Undo and redo as transactions.** A paste of thousands of cells, a clear or a cut is one step. Undo jumps to the cell it changed, even when the grid is sorted.
 - **Edits are a layer, not a rewrite.** Changes live in a small edit store over the generated data (which stays identical for everyone), so they're cheap to count, undo, sort by, and later share between collaborators. Setting a cell back to its original value removes the edit.
+- **Formulas, computed off the main thread.** Start a cell with `=`: arithmetic, comparisons, `&`, and 25 functions (`SUM`, `AVERAGE`, `COUNTIF`, `SUMIF`, `IF`, `IFERROR`, `ROUND`, `DATE`, …), with cell references (`F12`, `$F$1`), ranges (`F1:F100`) and whole columns (`F:F`). A hand-written tokenizer and recursive-descent parser explain mistakes in words ("There's no function called SUMM") right in the cell editor.
+- **Incremental recalculation.** The engine runs in a Web Worker with its own copy of the sheet, edits and results written into typed columns, so `=SUM(F:F)` over a million rows is one tight loop. A change recalculates only the formulas that read it, directly or through a range (found by binary search), in dependency order; loops show `#CYCLE!` instead of hanging, and errors such as `#DIV/0!` propagate as in Excel.
+- **References follow payments, not screen rows.** Row numbers in formulas are payment numbers (`F12` is the amount of PAY-0000012), so sorting never changes what a formula means. Ctrl+D fills down, and copy/paste inside the grid keeps formulas, moving relative references as a spreadsheet does. A formula bar shows the active cell's address and formula.
 - **Live FPS meter** and timings for data generation and sorting, so the numbers are visible, not claimed.
 
 The data is a fictional payments ledger generated from a fixed seed, so every visitor (and, later, every collaborator) sees the same rows.
@@ -29,15 +32,20 @@ Headless Microsoft Edge, 1440 × 900, software rendering (no GPU), production bu
 | Sort 1,000,000 amounts (worker) | 300–850 ms depending on machine load; the page stays responsive |
 | Wheel-style scrolling, 100 px per frame | 60 FPS, about 5.4 ms of main-thread work per frame |
 | Scrollbar drag, about 2,800 rows per frame | 60 FPS, about 7.5 ms per frame; 50–55 FPS on a busier day |
+| `=SUM(F:F)`, `=COUNTIF(H:H, "Flagged")`, `=SUMIF(…)` over 1,000,000 rows (worker) | 3–11 ms each |
+| Fill 99,999 formulas down a column (100K rows) | about 180 ms on the main thread, 330 ms in the worker |
+| Edit a cell read by 99,999 filled formulas plus a `SUM` over them | under 1 ms (only the 2 affected formulas run) |
 
-The worst case is a fast scrollbar drag, where every visible row shows new data every frame. Adding editing changed none of these numbers measurably (same machine, same session, before and after).
+The worst case is a fast scrollbar drag, where every visible row shows new data every frame. Adding editing, and then formulas, changed none of the scrolling numbers measurably (same machine, same session, before and after).
 
 ## Project layout
 
 ```
 packages/grid   framework-free engine (unit-tested): dataset, value parsing, edit store and
-                undo history, selection ranges, clipboard TSV, scroll math, keyboard moves, sorting
-apps/web        React 19 demo: the grid and cell editor, the sort worker, the FPS meter
+                undo history, selection ranges, clipboard TSV, scroll math, keyboard moves, sorting,
+                formula parser and incremental recalculation engine
+apps/web        React 19 demo: the grid, cell editor and formula bar, the sort and formula
+                workers, the FPS meter
 ```
 
 ## Run it
@@ -53,7 +61,7 @@ npm run build
 ## Roadmap
 
 1. ~~Cell editing, undo/redo, copy and paste (including from Excel)~~ Done
-2. Formulas computed in a worker
+2. ~~Formulas computed in a worker~~ Done
 3. Real-time multi-user editing with Yjs: live cursors and selections, offline edits that merge on reconnect, per-user undo
 4. End-to-end and accessibility tests (Playwright, axe)
 5. Faster numeric sort (radix) and the 60 FPS scrollbar-drag case
