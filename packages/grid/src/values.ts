@@ -6,6 +6,17 @@ import type { ColumnDef } from "./dataset.ts";
  */
 export type CellValue = number | string | null;
 
+/** A formula as typed, e.g. "=SUM(F1:F10)". Its result is computed separately, in a worker. */
+export type Formula = { formula: string };
+
+/** What a cell was set to: a plain value or a formula. */
+export type CellInput = CellValue | Formula;
+
+export const isFormula = (input: CellInput | undefined): input is Formula => typeof input === "object" && input !== null;
+
+export const sameInput = (a: CellInput | undefined, b: CellInput | undefined) =>
+  a === b || (isFormula(a) && isFormula(b) && a.formula === b.formula);
+
 export const DAY_MS = 86_400_000;
 
 const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });

@@ -13,12 +13,17 @@ import {
   type Ref,
 } from "react";
 import {
+  cellAddress,
+  columnLetter,
   computeViewport,
-  editText,
+  entryText,
   formatValue,
+  isFormula,
+  isFormulaText,
   isNumericColumn,
   moveCell,
-  parseInput,
+  parseEntry,
+  parseFormula,
   parseTsv,
   rangeBetween,
   rangeCols,
@@ -26,11 +31,14 @@ import {
   rangeSize,
   scrollGeometry,
   scrollTopToReveal,
+  shiftFormula,
   toTsv,
   type Cell,
   type CellChange,
   type CellRange,
   type Dataset,
+  type EntryResult,
+  type FormulaParse,
   type EditStore,
   type History,
   type SortDirection,
@@ -77,6 +85,13 @@ const STATUS_COLOR: Record<string, string> = {
 /** A selection is two corners; the active cell is normally the `focus` corner. Rows are grid rows (data starts at 1). */
 type Selection = { anchor: Cell; focus: Cell };
 type Editing = { row: number; col: number; text: string; error: string | null };
+/**
+ * The formulas in the last copy or cut, by position in the copied block, with the
+ * stored row and column each came from. The clipboard itself only carries text
+ * (so it works with other apps); when that same text is pasted back here, the
+ * formulas are pasted instead, with references moved as in a spreadsheet.
+ */
+type CopiedFormulas = { text: string; moved: boolean; formulas: Map<string, { formula: string; row: number; col: number }> };
 
 const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
 const count = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
@@ -100,8 +115,10 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
   const [message, setMessage] = useState({ text: "", n: 0 });
   const announce = (text: string) => setMessage((m) => ({ text, n: m.n + 1 }));
   const dragAnchor = useRef<Cell | null>(null);
+  const copied = useRef<CopiedFormulas | null>(null);
 
   const { rowCount, columns } = dataset;
+  const bounds = { rowCount, colCount: columns.length };
   const lastCol = columns.length - 1;
   const lefts = useMemo(() => {
     const out: number[] = [];
@@ -203,7 +220,8 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     reveal(cell);
     setActive(cell);
     setSelection(null);
-    setEditing({ ...cell, text: replaceWith ?? editText(def, edits.read(stored(cell.row), cell.col)), error: null });
+    const row = stored(cell.row);
+    setEditing({ ...cell, text: replaceWith ?? entryText(def, edits.get(row, cell.col) ?? edits.read(row, cell.col)), error: null });
   };
 
   const focusGrid = () => scrollRef.current?.focus({ preventScroll: true });
@@ -213,18 +231,19 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     const current = editingRef.current;
     if (!current) return true;
     const def = columns[current.col]!;
-    const parsed = parseInput(def, current.text);
+    const parsed = parseEntry(def, current.text, bounds);
     if (!parsed.ok) {
       setEditing({ ...current, error: parsed.error });
       announce(parsed.error);
       return false;
     }
+    const { input } = parsed;
     const done = history.commit(`edit ${def.title} in row ${current.row.toLocaleString("en-US")}`, [
-      { row: stored(current.row), col: current.col, value: parsed.value },
+      { row: stored(current.row), col: current.col, value: input },
     ]);
     setEditing(null);
     focusGrid();
-    if (done) announce(`${def.title} set to ${formatValue(def, parsed.value) || "empty"}.`);
+    if (done) announce(`${def.title} set to ${isFormula(input) ? `formula ${input.formula}` : formatValue(def, input) || "empty"}.`);
     if (move) goTo({ row: clamp(current.row + move.rows, 1, rowCount), col: clamp(current.col + move.cols, 0, lastCol) });
     return true;
   };
@@ -259,19 +278,39 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     return true;
   };
 
-  const copyText = (target: CellRange): string | null => {
+  const copyText = (target: CellRange, moved: boolean): string | null => {
     if (rangeSize(target) > MAX_BULK_CELLS) {
       announce(`Select at most ${MAX_BULK_CELLS.toLocaleString("en-US")} cells to copy.`);
       return null;
     }
     const out: string[][] = [];
+    const formulas: CopiedFormulas["formulas"] = new Map();
     for (let r = target.top; r <= target.bottom; r++) {
       const row = stored(r);
       const line: string[] = [];
-      for (let c = target.left; c <= target.right; c++) line.push(formatValue(columns[c]!, edits.read(row, c)));
+      for (let c = target.left; c <= target.right; c++) {
+        line.push(formatValue(columns[c]!, edits.read(row, c)));
+        const input = edits.get(row, c);
+        if (isFormula(input)) formulas.set(`${r - target.top},${c - target.left}`, { formula: input.formula, row, col: c });
+      }
       out.push(line);
     }
-    return toTsv(out);
+    const text = toTsv(out);
+    copied.current = formulas.size ? { text, moved, formulas } : null;
+    return text;
+  };
+
+  /**
+   * A formula going into a cell other than the one it was written for: relative
+   * references move by the same distance (in stored rows, so a sorted view
+   * doesn't change what "one row down" means). Each distinct text is parsed once.
+   */
+  const checkedFormulas = new Map<string, FormulaParse>();
+  const formulaFor = (text: string, rows: number, cols: number): EntryResult => {
+    let parsed = checkedFormulas.get(text);
+    if (!parsed) checkedFormulas.set(text, (parsed = parseFormula(text, bounds)));
+    if (!parsed.ok) return parsed;
+    return { ok: true, input: { formula: rows || cols ? shiftFormula(parsed.text, rows, cols, bounds) : parsed.text } };
   };
 
   const paste = (text: string) => {
@@ -281,6 +320,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     }
     const matrix = parseTsv(text);
     if (matrix.length === 0) return;
+    const ours = copied.current?.text === text ? copied.current : null;
     // One copied value pasted over a selection fills it, as in Excel.
     const fill = matrix.length === 1 && matrix[0]!.length === 1 && rangeSize(range) > 1;
     const area: CellRange = fill
@@ -309,8 +349,13 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
           readOnly++;
           continue;
         }
-        const parsed = parseInput(def, raw);
-        if (parsed.ok) changes.push({ row, col: c, value: parsed.value });
+        const source = ours?.formulas.get(fill ? "0,0" : `${r - area.top},${c - area.left}`);
+        const parsed: EntryResult = source
+          ? formulaFor(source.formula, ours!.moved ? 0 : row - source.row, ours!.moved ? 0 : c - source.col)
+          : fill && isFormulaText(raw)
+            ? formulaFor(raw, row - stored(area.top), c - area.left)
+            : parseEntry(def, raw, bounds);
+        if (parsed.ok) changes.push({ row, col: c, value: parsed.input });
         else {
           invalid++;
           firstError ||= `${def.title}: ${parsed.error}`;
@@ -322,6 +367,33 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     setSelection(rangeSize(area) > 1 ? { anchor: { row: area.bottom, col: area.right }, focus: { row: area.top, col: area.left } } : null);
     const skipped = [readOnly && `${readOnly} read-only`, invalid && `${invalid} invalid (${firstError})`].filter(Boolean).join(", ");
     announce(`Pasted ${count(changes.length, "cell")}.${skipped ? ` Skipped ${skipped}.` : ""}`);
+  };
+
+  /** Ctrl+D: copies the top row of the selection into the rows below it (or, for one row, the row above into it). */
+  const fillDown = () => {
+    if (!range) return;
+    const sourceRow = range.top === range.bottom ? range.top - 1 : range.top;
+    if (sourceRow < 1) {
+      announce("Nothing above to fill down from.");
+      return;
+    }
+    if ((range.bottom - sourceRow) * rangeCols(range) > MAX_BULK_CELLS) {
+      announce(`Fill at most ${MAX_BULK_CELLS.toLocaleString("en-US")} cells at once.`);
+      return;
+    }
+    const from = stored(sourceRow);
+    const changes: CellChange[] = [];
+    for (let c = range.left; c <= range.right; c++) {
+      if (columns[c]!.readOnly) continue;
+      const input = edits.get(from, c);
+      const value = isFormula(input) ? input : edits.read(from, c);
+      for (let r = sourceRow + 1; r <= range.bottom; r++) {
+        const row = stored(r);
+        changes.push({ row, col: c, value: isFormula(value) ? { formula: shiftFormula(value.formula, row - from, 0, bounds) } : value });
+      }
+    }
+    const done = history.commit(`fill down ${count(changes.length, "cell")}`, changes);
+    announce(done ? `Filled down ${count(changes.length, "cell")}.` : "Nothing to fill.");
   };
 
   const showTransaction = (verb: "Undid" | "Redid", transaction: Transaction | null) => {
@@ -345,7 +417,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
   clipboard.current = {
     copy: (e) => {
       if (document.activeElement !== scrollRef.current || !range || !e.clipboardData) return;
-      const text = copyText(range);
+      const text = copyText(range, false);
       if (text === null) return;
       e.preventDefault();
       e.clipboardData.setData("text/plain", text);
@@ -353,7 +425,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     },
     cut: (e) => {
       if (document.activeElement !== scrollRef.current || !range || !e.clipboardData) return;
-      const text = copyText(range);
+      const text = copyText(range, true);
       if (text === null) return;
       e.preventDefault();
       e.clipboardData.setData("text/plain", text);
@@ -397,6 +469,11 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
       if (letter === "y") {
         event.preventDefault();
         redo();
+        return;
+      }
+      if (letter === "d" && active.row > 0) {
+        event.preventDefault();
+        fillDown();
         return;
       }
       if (letter === "a") {
@@ -498,8 +575,26 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
   const editingDef = editing ? columns[editing.col] : undefined;
   const multi = range !== null && rangeSize(range) > 1;
 
+  // The formula bar shows the active cell's address and what it holds: the formula itself for a formula cell.
+  const activeRow = active.row > 0 ? stored(active.row) : -1;
+  const activeInput = activeRow >= 0 ? edits.get(activeRow, active.col) : undefined;
+  const address = activeRow >= 0 ? cellAddress(activeRow, active.col) : columnLetter(active.col);
+  const contents = editing
+    ? editing.text
+    : isFormula(activeInput)
+      ? activeInput.formula
+      : activeRow >= 0
+        ? formatValue(columns[active.col]!, edits.read(activeRow, active.col))
+        : columns[active.col]!.title;
+
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* A visual aid: the same information reaches screen readers through the cell itself. */}
+      <div aria-hidden className="mb-2 flex items-center gap-2 font-mono text-xs">
+        <span className="w-24 shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-center font-semibold text-slate-700">{address}</span>
+        <span className="font-serif text-sm italic text-slate-400">fx</span>
+        <span className="min-w-0 flex-1 truncate rounded-md border border-slate-300 bg-white px-2 py-1.5 text-slate-800">{contents || "\u00a0"}</span>
+      </div>
       <div
         ref={scrollRef}
         role="grid"
@@ -543,6 +638,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
                   } ${isActive ? "outline-2 -outline-offset-2 outline-indigo-500" : ""}`}
                   style={{ width: def.width }}
                 >
+                  <span className="font-mono text-[10px] font-normal text-slate-400">{columnLetter(col)}</span>
                   {def.title}
                   <span aria-hidden className="w-3 text-indigo-600">
                     {pendingSortCol === col ? <Spinner /> : direction === "asc" ? "↑" : direction === "desc" ? "↓" : ""}
@@ -586,6 +682,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
               left={lefts[editing.col]!}
               width={editingDef.width}
               height={ROW_HEIGHT}
+              limit={layerWidth}
               onChange={(text) => setEditing({ ...editing, text, error: null })}
               onCommit={commitEdit}
               onCancel={cancelEdit}
@@ -644,7 +741,9 @@ const Row = memo(function Row({ view, stored, top, activeCol, selLeft, selRight,
       style={{ top, height: ROW_HEIGHT, width }}
     >
       {dataset.columns.map((def, col) => {
-        const text = formatValue(def, edits.read(stored, col));
+        const formula = edits.formulaState(stored, col);
+        const input = formula ? edits.get(stored, col) : undefined;
+        const text = formula === "pending" ? "…" : formatValue(def, edits.read(stored, col));
         const edited = edits.has(stored, col);
         const selected = col >= selLeft && col <= selRight;
         return (
@@ -655,22 +754,27 @@ const Row = memo(function Row({ view, stored, top, activeCol, selLeft, selRight,
             aria-colindex={col + 1}
             aria-selected={selected || activeCol === col}
             aria-readonly={def.readOnly || undefined}
+            aria-description={isFormula(input) ? `Formula ${input.formula}` : undefined}
             data-row={view + 1}
             data-col={col}
             className={`relative flex shrink-0 items-center gap-2 truncate px-3 text-slate-800 ${
               isNumericColumn(def) ? "justify-end tabular-nums" : ""
             } ${def.format === "id" || def.format === "date" ? "font-mono text-[13px] text-slate-600" : ""} ${
               selected ? "bg-indigo-100/70" : ""
-            } ${activeCol === col ? "bg-indigo-50 outline-2 -outline-offset-2 outline-indigo-500" : ""}`}
+            } ${activeCol === col ? "bg-indigo-50 outline-2 -outline-offset-2 outline-indigo-500" : ""} ${
+              formula === "error" ? "font-medium text-rose-600" : formula === "pending" ? "text-slate-400" : ""
+            }`}
             style={{ width: def.width }}
           >
-            {def.key === "status" && text && <span aria-hidden className={`size-2 rounded-full ${STATUS_COLOR[text] ?? "bg-slate-300"}`} />}
+            {def.key === "status" && text && formula !== "error" && <span aria-hidden className={`size-2 rounded-full ${STATUS_COLOR[text] ?? "bg-slate-300"}`} />}
             {text}
             {edited && (
               <span
                 aria-hidden
-                title="Edited"
-                className="absolute right-0 top-0 size-0 border-l-[7px] border-t-[7px] border-l-transparent border-t-indigo-500"
+                title={formula ? "Formula" : "Edited"}
+                className={`absolute right-0 top-0 size-0 border-l-[7px] border-t-[7px] border-l-transparent ${
+                  formula ? "border-t-emerald-500" : "border-t-indigo-500"
+                }`}
               />
             )}
           </div>

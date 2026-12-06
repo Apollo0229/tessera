@@ -97,3 +97,51 @@ describe("History", () => {
     expect(store.read(0, AMOUNT)).toBe(2);
   });
 });
+
+describe("formulas in the edit store", () => {
+  it("shows a formula's result once it arrives, and its error code if it fails", () => {
+    const { store } = setup();
+    store.apply([{ row: 0, col: AMOUNT, value: { formula: "=1+1" } }]);
+    expect(store.read(0, AMOUNT)).toBeNull();
+    expect(store.formulaState(0, AMOUNT)).toBe("pending");
+    store.setResults([{ row: 0, col: AMOUNT, result: 2 }]);
+    expect(store.read(0, AMOUNT)).toBe(2);
+    expect(store.formulaState(0, AMOUNT)).toBe("ok");
+    store.setResults([{ row: 0, col: AMOUNT, result: { error: "#DIV/0!" } }]);
+    expect(store.read(0, AMOUNT)).toBe("#DIV/0!");
+    expect(store.formulaState(0, AMOUNT)).toBe("error");
+    expect(store.formulaCount).toBe(1);
+  });
+
+  it("drops a result when the formula is replaced, and ignores results for plain cells", () => {
+    const { store } = setup();
+    store.apply([{ row: 0, col: AMOUNT, value: { formula: "=1" } }]);
+    store.setResults([{ row: 0, col: AMOUNT, result: 1 }]);
+    store.apply([{ row: 0, col: AMOUNT, value: { formula: "=2" } }]);
+    expect(store.formulaState(0, AMOUNT)).toBe("pending");
+    store.apply([{ row: 0, col: AMOUNT, value: 5 }]);
+    store.setResults([{ row: 0, col: AMOUNT, result: 2 }]);
+    expect(store.read(0, AMOUNT)).toBe(5);
+    expect(store.formulaCount).toBe(0);
+  });
+
+  it("reports the edits themselves to change listeners, and null on clear", () => {
+    const { store } = setup();
+    const seen: unknown[] = [];
+    const stop = store.subscribeChanges((changes) => seen.push(changes));
+    store.apply([{ row: 1, col: AMOUNT, value: { formula: "=F1" } }]);
+    store.setResults([{ row: 1, col: AMOUNT, result: 3 }]); // results are not changes
+    store.clear();
+    stop();
+    store.apply([{ row: 1, col: AMOUNT, value: 1 }]);
+    expect(seen).toEqual([[{ row: 1, col: AMOUNT, value: { formula: "=F1" } }], null]);
+    expect(store.changes()).toEqual([{ row: 1, col: AMOUNT, value: 1 }]);
+  });
+
+  it("treats the same formula typed again as no change", () => {
+    const { history } = setup();
+    expect(history.commit("a", [{ row: 0, col: AMOUNT, value: { formula: "=1" } }])).not.toBeNull();
+    expect(history.commit("b", [{ row: 0, col: AMOUNT, value: { formula: "=1" } }])).toBeNull();
+    expect(history.undo()?.label).toBe("a");
+  });
+});

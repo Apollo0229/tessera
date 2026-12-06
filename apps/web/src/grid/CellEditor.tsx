@@ -11,6 +11,8 @@ type CellEditorProps = {
   left: number;
   width: number;
   height: number;
+  /** The right edge the editor must stay inside. */
+  limit: number;
   onChange: (text: string) => void;
   /** Saves and optionally moves; returns false when the text isn't valid. */
   onCommit: (move?: { rows: number; cols: number }) => boolean;
@@ -21,11 +23,14 @@ type CellEditorProps = {
 /**
  * The text box that appears over a cell while it is being edited. Enter saves and
  * moves down (Shift+Enter up), Tab saves and moves right (Shift+Tab left), Escape
- * cancels. List columns suggest their allowed values.
+ * cancels. List columns suggest their allowed values. Text starting with = is a
+ * formula: shown left-aligned in a wider box.
  */
-export function CellEditor({ def, text, error, label, top, left, width, height, onChange, onCommit, onCancel, onBlur }: CellEditorProps) {
+export function CellEditor({ def, text, error, label, top, left, width, height, limit, onChange, onCommit, onCancel, onBlur }: CellEditorProps) {
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
+  const formula = text.trimStart().startsWith("=");
+  const boxWidth = Math.max(width, formula ? 360 : 140);
 
   useLayoutEffect(() => {
     const el = input.current!;
@@ -49,7 +54,12 @@ export function CellEditor({ def, text, error, label, top, left, width, height, 
   };
 
   return (
-    <div className="absolute z-20" style={{ top, left, width: Math.max(width, 140) }} onPointerDown={(e) => e.stopPropagation()}>
+    <div
+      className="absolute z-20"
+      // Formulas get room to be read; values keep to (about) the cell.
+      style={{ top, left: Math.max(0, Math.min(left, limit - boxWidth)), width: boxWidth }}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
       <input
         ref={input}
         value={text}
@@ -59,12 +69,12 @@ export function CellEditor({ def, text, error, label, top, left, width, height, 
         aria-label={label}
         aria-invalid={error ? true : undefined}
         aria-describedby={error ? `${id}-error` : undefined}
-        list={def.options ? `${id}-options` : undefined}
+        list={def.options && !formula ? `${id}-options` : undefined}
         spellCheck={false}
         autoComplete="off"
         className={`w-full rounded-sm bg-white px-3 text-sm text-slate-900 shadow-lg outline-2 -outline-offset-2 ${
           error ? "outline-rose-500" : "outline-indigo-600"
-        } ${isNumericColumn(def) ? "text-right tabular-nums" : ""}`}
+        } ${formula ? "font-mono text-[13px]" : isNumericColumn(def) ? "text-right tabular-nums" : ""}`}
         style={{ height }}
       />
       {def.options && (
