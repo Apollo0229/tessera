@@ -1,0 +1,20 @@
+{
+  "name": "@tessera/server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional sync server, so browsers on different machines can edit together (tabs of one browser need none).",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "lib0": "^0.2.120",
+    "ws": "^8.23.2",
+    "y-protocols": "^1.0.7",
+    "yjs": "^13.6.33"
+  },
+  "devDependencies": {
+    "y-websocket": "^3.1.0"
+  }
+}

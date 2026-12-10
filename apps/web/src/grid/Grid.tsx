@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type CSSProperties,
   type KeyboardEvent,
   type PointerEvent,
   type Ref,
@@ -18,6 +19,7 @@ import {
   computeViewport,
   entryText,
   formatValue,
+  intervalsContain,
   isFormula,
   isFormulaText,
   isNumericColumn,
@@ -31,6 +33,7 @@ import {
   rangeSize,
   scrollGeometry,
   scrollTopToReveal,
+  selectionRows,
   shiftFormula,
   toTsv,
   type Cell,
@@ -39,11 +42,13 @@ import {
   type Dataset,
   type EntryResult,
   type FormulaParse,
+  type HistoryStep,
+  type Presence,
   type EditStore,
   type History,
   type SortDirection,
-  type Transaction,
 } from "@tessera/grid";
+import type { Peer } from "../collab/session.ts";
 import { CellEditor } from "./CellEditor.tsx";
 
 export type SortState = { col: number; direction: SortDirection } | null;
@@ -52,6 +57,8 @@ export type SortState = { col: number; direction: SortDirection } | null;
 export type GridHandle = {
   undo(): void;
   redo(): void;
+  /** Moves to a cell given by stored row, e.g. to a collaborator's cursor. */
+  goToCell(row: number, col: number): void;
 };
 
 type GridProps = {
@@ -64,6 +71,10 @@ type GridProps = {
   /** Column currently being sorted in the worker, if any. */
   pendingSortCol: number | null;
   onSort: (col: number) => void;
+  /** Other people in the sheet, drawn as colored cursors and selections. */
+  peers?: readonly Peer[];
+  /** Called when this user's cursor, selection or editing changes, to share it. */
+  onPresence?: (presence: Presence) => void;
   ref?: Ref<GridHandle>;
 };
 
@@ -96,7 +107,7 @@ type CopiedFormulas = { text: string; moved: boolean; formulas: Map<string, { fo
 const clamp = (n: number, min: number, max: number) => Math.min(Math.max(n, min), max);
 const count = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
 
-export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onSort, ref }: GridProps) {
+export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onSort, peers = NO_PEERS, onPresence, ref }: GridProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const idPrefix = useId();
   const editsVersion = useSyncExternalStore(edits.subscribe, () => edits.version);
@@ -396,19 +407,27 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     announce(done ? `Filled down ${count(changes.length, "cell")}.` : "Nothing to fill.");
   };
 
-  const showTransaction = (verb: "Undid" | "Redid", transaction: Transaction | null) => {
-    if (!transaction) {
+  const showTransaction = (verb: "Undid" | "Redid", step: HistoryStep | null) => {
+    if (!step) {
       announce(verb === "Undid" ? "Nothing to undo." : "Nothing to redo.");
       return;
     }
+    const { transaction, kept } = step;
     const first = transaction.cells[0]!;
     const gridRow = gridRowOf(first.row);
     if (gridRow > 0) goTo({ row: gridRow, col: first.col });
-    announce(`${verb} ${transaction.label}.`);
+    // Undo never overwrites a collaborator's later change; say when that happened.
+    const note = kept ? ` Kept ${count(kept, "cell")} someone else changed since.` : "";
+    announce(`${verb} ${transaction.label}.${note}`);
   };
   const undo = () => showTransaction("Undid", history.undo());
   const redo = () => showTransaction("Redid", history.redo());
-  useImperativeHandle(ref, () => ({ undo, redo }));
+  const goToCell = (row: number, col: number) => {
+    const gridRow = gridRowOf(row);
+    if (gridRow > 0) goTo({ row: gridRow, col });
+    focusGrid();
+  };
+  useImperativeHandle(ref, () => ({ undo, redo, goToCell }));
 
   // Clipboard events go to the document, not to a non-editable element, so the
   // grid listens there and acts only while it has focus. Using the events (not
@@ -575,6 +594,39 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
   const editingDef = editing ? columns[editing.col] : undefined;
   const multi = range !== null && rangeSize(range) > 1;
 
+  // Share where this user is, in stored rows so it means the same in every sort order.
+  const editingOpen = editing !== null;
+  useEffect(() => {
+    if (!onPresence) return;
+    const cursor = active.row > 0 ? { row: order ? order[active.row - 1]! : active.row - 1, col: active.col } : null;
+    let shared: Presence["selection"] = null;
+    if (selection) {
+      const r = rangeBetween(selection.anchor, selection.focus);
+      const rows = selectionRows(order, r.top - 1, r.bottom - 1);
+      if (rows) shared = { rows, left: r.left, right: r.right };
+    }
+    onPresence({ cursor, selection: shared, editing: editingOpen });
+  }, [onPresence, active.row, active.col, selection, editingOpen, order]);
+
+  // Other people's cursors and selections, for the rows on screen.
+  const peerCells = new Map<number, PeerCell[]>();
+  const tags: { view: number; col: number; peer: Peer }[] = [];
+  if (peers.length) {
+    for (const v of rows) {
+      const row = order ? order[v]! : v;
+      const cells: PeerCell[] = [];
+      for (const peer of peers) {
+        const sel = peer.selection;
+        if (sel && intervalsContain(sel.rows, row)) for (let c = sel.left; c <= sel.right; c++) cells.push({ col: c, color: peer.user.color, cursor: false });
+        if (peer.cursor?.row === row) {
+          cells.push({ col: peer.cursor.col, color: peer.user.color, cursor: true });
+          tags.push({ view: v, col: peer.cursor.col, peer });
+        }
+      }
+      if (cells.length) peerCells.set(v, cells);
+    }
+  }
+
   // The formula bar shows the active cell's address and what it holds: the formula itself for a formula cell.
   const activeRow = active.row > 0 ? stored(active.row) : -1;
   const activeInput = activeRow >= 0 ? edits.get(activeRow, active.col) : undefined;
@@ -666,9 +718,21 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
                   editsVersion={editsVersion}
                   width={layerWidth}
                   idPrefix={idPrefix}
+                  peerCells={peerCells.get(v) ?? NO_PEER_CELLS}
                 />
               );
             })}
+            {tags.map(({ view, col, peer }) => (
+              <span
+                key={peer.id}
+                aria-hidden
+                className="pointer-events-none absolute z-10 whitespace-nowrap rounded-t px-1.5 text-[10px] font-semibold leading-4 text-white"
+                style={{ top: (view - anchor) * ROW_HEIGHT - 16, left: lefts[col]!, backgroundColor: peer.user.color }}
+              >
+                {peer.user.name}
+                {peer.editing ? " · editing" : ""}
+              </span>
+            ))}
           </div>
 
           {editing && editingDef && (
@@ -730,9 +794,28 @@ type RowProps = {
   editsVersion: number;
   width: number;
   idPrefix: string;
+  /** Collaborators' cursors and selections in this row. */
+  peerCells: readonly PeerCell[];
 };
 
-const Row = memo(function Row({ view, stored, top, activeCol, selLeft, selRight, dataset, edits, width, idPrefix }: RowProps) {
+/** A cell in someone else's selection, or under their cursor. */
+type PeerCell = { col: number; color: string; cursor: boolean };
+const NO_PEERS: readonly Peer[] = [];
+const NO_PEER_CELLS: readonly PeerCell[] = [];
+
+/** Inline style for collaborators on a cell: a tint for selections, a ring for a cursor. */
+function peerStyle(cells: readonly PeerCell[], col: number): CSSProperties | undefined {
+  let style: CSSProperties | undefined;
+  for (const cell of cells) {
+    if (cell.col !== col) continue;
+    style ??= {};
+    if (cell.cursor) style.boxShadow = `inset 0 0 0 2px ${cell.color}`;
+    else style.backgroundColor = `${cell.color}1f`;
+  }
+  return style;
+}
+
+const Row = memo(function Row({ view, stored, top, activeCol, selLeft, selRight, dataset, edits, width, idPrefix, peerCells }: RowProps) {
   return (
     <div
       role="row"
@@ -764,7 +847,7 @@ const Row = memo(function Row({ view, stored, top, activeCol, selLeft, selRight,
             } ${activeCol === col ? "bg-indigo-50 outline-2 -outline-offset-2 outline-indigo-500" : ""} ${
               formula === "error" ? "font-medium text-rose-600" : formula === "pending" ? "text-slate-400" : ""
             }`}
-            style={{ width: def.width }}
+            style={{ width: def.width, ...(peerCells.length ? peerStyle(peerCells, col) : undefined) }}
           >
             {def.key === "status" && text && formula !== "error" && <span aria-hidden className={`size-2 rounded-full ${STATUS_COLOR[text] ?? "bg-slate-300"}`} />}
             {text}
