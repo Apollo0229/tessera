@@ -1,8 +1,8 @@
 # Tessera
 
-A million-row data grid in the browser that you edit like a spreadsheet, with formulas computed in a background thread, built to stay smooth, keyboard-friendly and screen-reader friendly at that size. Real-time multi-user editing is next on the roadmap.
+A million-row data grid in the browser that you edit like a spreadsheet, with formulas computed in a background thread and real-time editing together, built to stay smooth, keyboard-friendly and screen-reader friendly at that size.
 
-> Work in progress. The grid, editing and formulas are in place; collaboration is coming.
+> Work in progress. The grid, editing, formulas and collaboration are in place; end-to-end tests and launch polish are next.
 
 ## What works today
 
@@ -18,9 +18,13 @@ A million-row data grid in the browser that you edit like a spreadsheet, with fo
 - **Formulas, computed off the main thread.** Start a cell with `=`: arithmetic, comparisons, `&`, and 25 functions (`SUM`, `AVERAGE`, `COUNTIF`, `SUMIF`, `IF`, `IFERROR`, `ROUND`, `DATE`, …), with cell references (`F12`, `$F$1`), ranges (`F1:F100`) and whole columns (`F:F`). A hand-written tokenizer and recursive-descent parser explain mistakes in words ("There's no function called SUMM") right in the cell editor.
 - **Incremental recalculation.** The engine runs in a Web Worker with its own copy of the sheet, edits and results written into typed columns, so `=SUM(F:F)` over a million rows is one tight loop. A change recalculates only the formulas that read it, directly or through a range (found by binary search), in dependency order; loops show `#CYCLE!` instead of hanging, and errors such as `#DIV/0!` propagate as in Excel.
 - **References follow payments, not screen rows.** Row numbers in formulas are payment numbers (`F12` is the amount of PAY-0000012), so sorting never changes what a formula means. Ctrl+D fills down, and copy/paste inside the grid keeps formulas, moving relative references as a spreadsheet does. A formula bar shows the active cell's address and formula.
+- **Editing together, live.** Open the sheet in another tab and both edit at once: edits, formulas, cursors and selections appear in each other's view as they happen, with a colored ring and name tag per person. Click someone in the presence bar to jump to their cell; arrivals and departures are announced to screen readers. Cursors are shared in record positions, so they land on the right payment even when each person has sorted differently.
+- **Conflict-free merging (Yjs CRDT).** The edit layer is a shared Yjs map that the grid's edit store stays bound to. Two people changing the same cell end up with the same value on every screen; edits made while offline (there's an Online/Offline switch) merge on reconnect, in both directions. IndexedDB keeps the sheet in the browser, so offline work survives a reload.
+- **Undo that only undoes you.** Each person's history holds only their own actions, and undo never overwrites a cell someone else has changed since; it keeps their value and says so ("Kept 1 cell someone else changed since").
+- **No server needed in one browser.** Tabs sync directly over a BroadcastChannel, which is why the static demo collaborates. Different browsers or machines sync through the small server in `apps/server` (the standard y-websocket protocol on Yjs 13); point the app at it with `?sync=ws://host:1234` or `VITE_SYNC_URL`.
 - **Live FPS meter** and timings for data generation and sorting, so the numbers are visible, not claimed.
 
-The data is a fictional payments ledger generated from a fixed seed, so every visitor (and, later, every collaborator) sees the same rows.
+The data is a fictional payments ledger generated from a fixed seed, so every visitor and every collaborator sees the same rows; only the edits are shared.
 
 ## Measured so far
 
@@ -36,16 +40,18 @@ Headless Microsoft Edge, 1440 × 900, software rendering (no GPU), production bu
 | Fill 99,999 formulas down a column (100K rows) | about 180 ms on the main thread, 330 ms in the worker |
 | Edit a cell read by 99,999 filled formulas plus a `SUM` over them | under 1 ms (only the 2 affected formulas run) |
 
-The worst case is a fast scrollbar drag, where every visible row shows new data every frame. Adding editing, and then formulas, changed none of the scrolling numbers measurably (same machine, same session, before and after).
+The worst case is a fast scrollbar drag, where every visible row shows new data every frame. Adding editing, then formulas, then collaboration changed none of the scrolling numbers measurably (each compared with the previous version on the same machine in the same session).
 
 ## Project layout
 
 ```
 packages/grid   framework-free engine (unit-tested): dataset, value parsing, edit store and
                 undo history, selection ranges, clipboard TSV, scroll math, keyboard moves, sorting,
-                formula parser and incremental recalculation engine
+                formula parser and incremental recalculation engine, Yjs binding, tab-to-tab sync,
+                presence helpers
 apps/web        React 19 demo: the grid, cell editor and formula bar, the sort and formula
-                workers, the FPS meter
+                workers, the collaboration session and presence bar, the FPS meter
+apps/server     optional sync server for collaborating across machines (Node, ws, Yjs)
 ```
 
 ## Run it
@@ -53,16 +59,23 @@ apps/web        React 19 demo: the grid, cell editor and formula bar, the sort a
 ```bash
 npm install
 npm run dev        # http://localhost:5173
-npm test           # engine unit tests
+npm test           # engine and server tests
 npm run typecheck
 npm run build
+```
+
+To edit together, open the same address in a second tab: tabs share a room (`#room=demo` by default; any `#room=name` makes a separate sheet). To collaborate across machines, run the sync server and point the app at it:
+
+```bash
+npm start -w @tessera/server              # ws://localhost:1234 (PORT and HOST to change)
+# then open http://localhost:5173/?sync=ws://localhost:1234
 ```
 
 ## Roadmap
 
 1. ~~Cell editing, undo/redo, copy and paste (including from Excel)~~ Done
 2. ~~Formulas computed in a worker~~ Done
-3. Real-time multi-user editing with Yjs: live cursors and selections, offline edits that merge on reconnect, per-user undo
+3. ~~Real-time multi-user editing with Yjs: live cursors and selections, offline edits that merge on reconnect, per-user undo~~ Done
 4. End-to-end and accessibility tests (Playwright, axe)
 5. Faster numeric sort (radix) and the 60 FPS scrollbar-drag case
 

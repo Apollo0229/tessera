@@ -55,7 +55,7 @@ describe("History", () => {
     history.commit("paste 3 cells", [0, 1, 2].map((row) => ({ row, col: AMOUNT, value: 1 })));
     expect([0, 1, 2].map((row) => store.read(row, AMOUNT))).toEqual([1, 1, 1]);
 
-    expect(history.undo()?.label).toBe("paste 3 cells");
+    expect(history.undo()?.transaction.label).toBe("paste 3 cells");
     expect([0, 1, 2].map((row) => store.read(row, AMOUNT))).toEqual(original);
     expect(store.size).toBe(0);
 
@@ -142,6 +142,6 @@ describe("formulas in the edit store", () => {
     const { history } = setup();
     expect(history.commit("a", [{ row: 0, col: AMOUNT, value: { formula: "=1" } }])).not.toBeNull();
     expect(history.commit("b", [{ row: 0, col: AMOUNT, value: { formula: "=1" } }])).toBeNull();
-    expect(history.undo()?.label).toBe("a");
+    expect(history.undo()?.transaction.label).toBe("a");
   });
 });

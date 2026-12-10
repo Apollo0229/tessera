@@ -3,8 +3,8 @@ export { COLUMNS, formatCell, generateDataset, getBaseValue, isNumericColumn } f
 export type { ColumnData, ColumnDef, ColumnFormat, Dataset } from "./dataset.ts";
 export { DAY_MS, editText, formatValue, isFormula, parseInput, sameInput } from "./values.ts";
 export type { CellInput, CellValue, Formula, ParseResult } from "./values.ts";
-export { EditStore, History } from "./edits.ts";
-export type { CellChange, ChangeListener, FormulaState, Transaction } from "./edits.ts";
+export { EditStore, History, REMOTE } from "./edits.ts";
+export type { CellChange, ChangeListener, FormulaState, HistoryStep, Transaction } from "./edits.ts";
 export { cellAddress, columnIndex, columnLetter } from "./formula/address.ts";
 export { FUNCTIONS, isFormulaText, MAX_FORMULA_LENGTH, parseFormula, shiftFormula } from "./formula/parse.ts";
 export type { Ast, Bounds, ErrorCode, FormulaParse, RangeRef } from "./formula/parse.ts";
@@ -21,3 +21,7 @@ export { moveCell } from "./navigation.ts";
 export type { Cell, NavBounds, NavKey } from "./navigation.ts";
 export { identityOrder, sortByCode, sortByNumber, sortInput, sortRows } from "./sort.ts";
 export type { SortDirection, SortInput } from "./sort.ts";
+export { bindEditStore, cellKey } from "./collab/binding.ts";
+export { BroadcastProvider } from "./collab/broadcast.ts";
+export { intervalsContain, PEER_COLORS, randomUser, rowIntervals, selectionRows } from "./collab/presence.ts";
+export type { PeerUser, Presence } from "./collab/presence.ts";

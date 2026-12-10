@@ -5,8 +5,15 @@ import { isFormula, sameInput, type CellInput, type CellValue } from "./values.t
 /** One cell to change: a value or a formula. `value: undefined` restores the generated value. */
 export type CellChange = { row: number; col: number; value: CellInput | undefined };
 
-/** Changes as applied, or null when everything was cleared. */
-export type ChangeListener = (changes: readonly CellChange[] | null) => void;
+/**
+ * Changes as applied, or null when everything was cleared. `origin` says where
+ * they came from: undefined for this user's own edits, REMOTE for edits that
+ * arrived from collaborators (which must not be sent back out).
+ */
+export type ChangeListener = (changes: readonly CellChange[] | null, origin: unknown) => void;
+
+/** The origin of edits made by someone else and applied here. */
+export const REMOTE = "remote";
 
 export type FormulaState = "pending" | "error" | "ok";
 
@@ -91,7 +98,7 @@ export class EditStore {
    * Applies changes as one update. A value equal to the generated one removes the
    * edit, so putting a cell back by hand leaves no trace of having been changed.
    */
-  apply(changes: readonly CellChange[]): void {
+  apply(changes: readonly CellChange[], origin?: unknown): void {
     for (const { row, col, value } of changes) {
       let column = this.#columns.get(col);
       const previous = column?.get(row);
@@ -112,7 +119,7 @@ export class EditStore {
       if (isFormula(value)) this.#formulas++;
     }
     this.#notify();
-    for (const listener of this.#changeListeners) listener(changes);
+    for (const listener of this.#changeListeners) listener(changes, origin);
   }
 
   /** Stores results computed for formula cells. Results for cells that no longer hold a formula are dropped. */
@@ -127,13 +134,13 @@ export class EditStore {
     this.#notify();
   }
 
-  clear(): void {
+  clear(origin?: unknown): void {
     this.#columns.clear();
     this.#results.clear();
     this.#size = 0;
     this.#formulas = 0;
     this.#notify();
-    for (const listener of this.#changeListeners) listener(null);
+    for (const listener of this.#changeListeners) listener(null, origin);
   }
 
   /** For rendering: called after any change, results included. */
@@ -160,9 +167,17 @@ export type Transaction = {
   cells: { row: number; col: number; before: CellInput | undefined; after: CellInput | undefined }[];
 };
 
+/** An undo or redo: the transaction, and how many of its cells were left alone because someone else changed them since. */
+export type HistoryStep = { transaction: Transaction; kept: number };
+
 /**
  * Undo and redo as a command history. Each user action (an edit, a paste of
  * thousands of cells, a clear) is one transaction, so one Ctrl+Z reverses it all.
+ *
+ * The history holds only this user's actions, never collaborators', and undo
+ * reverses a cell only if it still holds what this user put there. A cell that
+ * someone else has changed since keeps their value: undo never erases other
+ * people's work.
  */
 export class History {
   #store: EditStore;
@@ -192,20 +207,30 @@ export class History {
     return transaction;
   }
 
-  undo(): Transaction | null {
+  undo(): HistoryStep | null {
     const transaction = this.#undo.pop();
     if (!transaction) return null;
-    this.#store.apply(transaction.cells.map(({ row, col, before }) => ({ row, col, value: before })));
     this.#redo.push(transaction);
-    return transaction;
+    return { transaction, kept: this.#revert(transaction, "after", "before") };
   }
 
-  redo(): Transaction | null {
+  redo(): HistoryStep | null {
     const transaction = this.#redo.pop();
     if (!transaction) return null;
-    this.#store.apply(transaction.cells.map(({ row, col, after }) => ({ row, col, value: after })));
     this.#undo.push(transaction);
-    return transaction;
+    return { transaction, kept: this.#revert(transaction, "before", "after") };
+  }
+
+  /** Sets each cell that still holds `from` back to `to`; returns how many were changed by someone else and kept. */
+  #revert(transaction: Transaction, from: "before" | "after", to: "before" | "after"): number {
+    const changes: CellChange[] = [];
+    let kept = 0;
+    for (const cell of transaction.cells) {
+      if (sameInput(this.#store.get(cell.row, cell.col), cell[from])) changes.push({ row: cell.row, col: cell.col, value: cell[to] });
+      else kept++;
+    }
+    if (changes.length) this.#store.apply(changes);
+    return kept;
   }
 
   /** Forgets every step, e.g. after the edits themselves were discarded. */

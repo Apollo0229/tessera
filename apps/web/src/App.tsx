@@ -1,5 +1,7 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { EditStore, generateDataset, History } from "@tessera/grid";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { EditStore, generateDataset, History, randomUser, type PeerUser, type Presence } from "@tessera/grid";
+import { PresenceBar } from "./collab/PresenceBar.tsx";
+import { CollabSession, roomFromLocation, serverFromLocation, type CollabSnapshot } from "./collab/session.ts";
 import { Grid, type GridHandle, type SortState } from "./grid/Grid.tsx";
 import { connectFormulas, type RecalcStats } from "./formulas/formulaClient.ts";
 import { FpsMeter } from "./perf/FpsMeter.tsx";
@@ -8,6 +10,22 @@ import { sortColumn } from "./sort/sortClient.ts";
 const SIZES = [10_000, 100_000, 1_000_000] as const;
 const short = (n: number) => (n >= 1_000_000 ? `${n / 1_000_000}M` : `${n / 1_000}K`);
 
+/** A name per tab (sessionStorage, not localStorage), so two tabs side by side are two people. */
+function tabUser(): PeerUser {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem("tessera:user") ?? "null") as PeerUser | null;
+    if (saved?.name && saved.color) return saved;
+  } catch {
+    // A broken saved value just means a new name.
+  }
+  const user = randomUser();
+  sessionStorage.setItem("tessera:user", JSON.stringify(user));
+  return user;
+}
+
+const OFFLINE_SNAPSHOT: CollabSnapshot = { online: false, restored: false, server: "off", peers: [] };
+const noSubscribe = () => () => {};
+
 export function App() {
   const [rowCount, setRowCount] = useState<number>(1_000_000);
   const { dataset, generatedMs } = useMemo(() => {
@@ -15,7 +33,7 @@ export function App() {
     const dataset = generateDataset(rowCount);
     return { dataset, generatedMs: performance.now() - started };
   }, [rowCount]);
-  // Edits belong to one dataset; a new row count starts with a clean slate.
+  // Edits belong to one dataset. Each size is its own shared sheet, so switching keeps both.
   const { edits, history } = useMemo(() => {
     const edits = new EditStore(dataset);
     return { edits, history: new History(edits) };
@@ -29,6 +47,22 @@ export function App() {
     return connectFormulas(edits, setRecalc);
   }, [edits]);
 
+  // Collaboration: one shared document per room and size, synced between tabs (and a server, if configured).
+  const [user] = useState(tabUser);
+  const [room] = useState(roomFromLocation);
+  const [serverUrl] = useState(serverFromLocation);
+  const [session, setSession] = useState<CollabSession | null>(null);
+  useEffect(() => {
+    const next = new CollabSession(edits, { room, user, serverUrl });
+    setSession(next);
+    return () => {
+      next.destroy();
+      setSession(null);
+    };
+  }, [edits, room, user, serverUrl]);
+  const collab = useSyncExternalStore(session?.subscribe ?? noSubscribe, () => session?.snapshot ?? OFFLINE_SNAPSHOT);
+  const onPresence = useCallback((presence: Presence) => session?.setPresence(presence), [session]);
+
   const [sort, setSort] = useState<SortState>(null);
   const [order, setOrder] = useState<Uint32Array | null>(null);
   const [pendingSortCol, setPendingSortCol] = useState<number | null>(null);
@@ -40,7 +74,6 @@ export function App() {
   const requested = useRef<SortState>(null);
 
   const changeSize = (n: number) => {
-    if (n !== rowCount && edits.size > 0 && !window.confirm(`Switching size discards your ${edits.size} edited cells. Continue?`)) return;
     latest.current++;
     requested.current = null;
     setRowCount(n);
@@ -73,7 +106,8 @@ export function App() {
   };
 
   const discard = () => {
-    if (!window.confirm(`Discard all ${edits.size} edited cells? This can't be undone.`)) return;
+    const others = collab.peers.length ? " for everyone in this sheet" : "";
+    if (!window.confirm(`Discard all ${edits.size.toLocaleString("en-US")} edited cells${others}? This can't be undone.`)) return;
     history.clear();
     edits.clear();
   };
@@ -88,7 +122,7 @@ export function App() {
           <p className="mt-1 text-sm text-slate-600">
             A million-row data grid in the browser. Edit, copy and paste like a spreadsheet, write formulas such as{" "}
             <code className="rounded bg-white px-1 font-mono text-[13px] text-slate-800">=SUM(F:F)</code> that recalculate in a
-            background thread, and scroll smoothly with full keyboard and screen-reader support.
+            background thread, and edit together in real time. Smooth scrolling, full keyboard and screen-reader support.
           </p>
         </div>
         <FpsMeter />
@@ -118,7 +152,7 @@ export function App() {
           <ToolButton onClick={() => grid.current?.redo()} disabled={!history.redoLabel} title={history.redoLabel ? `Redo ${history.redoLabel} (Ctrl+Y)` : "Nothing to redo"}>
             ↷ Redo
           </ToolButton>
-          <ToolButton onClick={discard} disabled={edits.size === 0} title="Put every cell back to its generated value">
+          <ToolButton onClick={discard} disabled={edits.size === 0} title="Put every cell back to its generated value, for everyone in this sheet">
             Discard edits
           </ToolButton>
         </div>
@@ -137,6 +171,15 @@ export function App() {
         <Stat label="Last sort (Web Worker)" value={sortedMs === null ? "—" : `${Math.round(sortedMs)} ms`} />
       </div>
 
+      <PresenceBar
+        user={user}
+        room={room}
+        snapshot={collab}
+        serverUrl={serverUrl}
+        onToggleOnline={() => session?.setOnline(!collab.online)}
+        onJump={(row, col) => grid.current?.goToCell(row, col)}
+      />
+
       <main className="min-h-0 flex-1">
         <Grid
           ref={grid}
@@ -147,6 +190,8 @@ export function App() {
           sort={sort}
           pendingSortCol={pendingSortCol}
           onSort={onSort}
+          peers={collab.peers}
+          onPresence={onPresence}
         />
       </main>
 
