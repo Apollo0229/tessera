@@ -47,6 +47,7 @@ import {
   type EditStore,
   type History,
   type SortDirection,
+  REMOTE,
 } from "@tessera/grid";
 import type { Peer } from "../collab/session.ts";
 import { CellEditor } from "./CellEditor.tsx";
@@ -95,7 +96,8 @@ const STATUS_COLOR: Record<string, string> = {
 
 /** A selection is two corners; the active cell is normally the `focus` corner. Rows are grid rows (data starts at 1). */
 type Selection = { anchor: Cell; focus: Cell };
-type Editing = { row: number; col: number; text: string; error: string | null };
+/** `clash` is set when someone else changes the cell while it is being edited. */
+type Editing = { row: number; col: number; text: string; error: string | null; clash: string | null };
 /**
  * The formulas in the last copy or cut, by position in the copied block, with the
  * stored row and column each came from. The clipboard itself only carries text
@@ -233,8 +235,26 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     setActive(cell);
     setSelection(null);
     const row = stored(cell.row);
-    setEditing({ ...cell, text: replaceWith ?? entryText(def, edits.get(row, cell.col) ?? edits.read(row, cell.col)), error: null });
+    setEditing({ ...cell, text: replaceWith ?? entryText(def, edits.get(row, cell.col) ?? edits.read(row, cell.col)), error: null, clash: null });
   };
+
+  // Someone else changing the cell being edited: say so, and let Enter (yours) or Escape (theirs) decide.
+  const editingCell = editing ? `${stored(editing.row)}:${editing.col}` : null;
+  useEffect(() => {
+    if (!editingCell) return;
+    const [row, col] = editingCell.split(":").map(Number) as [number, number];
+    return edits.subscribeChanges((changes, origin) => {
+      if (origin !== REMOTE || (changes && !changes.some((c) => c.row === row && c.col === col))) return;
+      const current = editingRef.current;
+      if (!current) return;
+      const def = columns[col]!;
+      const input = edits.get(row, col);
+      const theirs = input !== undefined && isFormula(input) ? input.formula : formatValue(def, edits.read(row, col)) || "empty";
+      const clash = `Someone else changed this cell to ${theirs}. Enter replaces it with yours; Escape keeps theirs.`;
+      setEditing({ ...current, clash });
+      announce(clash);
+    });
+  }, [editingCell, edits, columns]);
 
   const focusGrid = () => scrollRef.current?.focus({ preventScroll: true });
 
@@ -593,6 +613,16 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
     sort?.col === col ? (sort.direction === "asc" ? "ascending" : "descending") : undefined;
 
   const editingDef = editing ? columns[editing.col] : undefined;
+  // Others with an editor open on the same cell.
+  const coEditors = editing
+    ? peers
+        .filter((p) => p.editing && p.cursor?.row === stored(editing.row) && p.cursor.col === editing.col)
+        .map((p) => p.user.name)
+    : [];
+  const coEditing = coEditors.length ? `${coEditors.join(" and ")} ${coEditors.length > 1 ? "are" : "is"} editing this cell too.` : null;
+  useEffect(() => {
+    if (coEditing) announce(coEditing);
+  }, [coEditing]);
   const multi = range !== null && rangeSize(range) > 1;
 
   // Share where this user is, in stored rows so it means the same in every sort order.
@@ -751,6 +781,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
                 def={editingDef}
                 text={editing.text}
                 error={editing.error}
+                notice={editing.clash ?? coEditing}
                 label={`${editingDef.title}, row ${editing.row.toLocaleString("en-US")}`}
                 top={HEADER_HEIGHT + (editing.row - 1) * ROW_HEIGHT - viewport.realTop}
                 left={lefts[editing.col]!}

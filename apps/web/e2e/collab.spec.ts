@@ -95,3 +95,41 @@ test("two tabs edit together, go offline, merge, and undo their own work", async
 
   expect(errors.flat(), "console errors").toEqual([]);
 });
+
+test("editing the same cell at once: warned before, told after, and you choose", async ({ context }) => {
+  const errors: string[][] = [];
+  const a = await openTab(context, "A", errors);
+  const b = await openTab(context, "B", errors);
+  await expect(peers(a)).toHaveCount(1);
+  const nameB = await name(b);
+  const notice = a.page.locator("[id$='-notice']");
+
+  // Both open an editor on F3.
+  await a.go(2, F);
+  await a.key("F2");
+  await b.go(2, F);
+  await b.key("F2");
+  await expect(notice).toHaveText(`${nameB} is editing this cell too.`);
+  await expect(a.editor).toHaveAttribute("aria-describedby", /-notice/);
+
+  // B saves first: A is told, and Escape keeps B's value.
+  await b.editor.fill("50");
+  await b.key("Enter");
+  await expect(notice).toHaveText("Someone else changed this cell to $50.00. Enter replaces it with yours; Escape keeps theirs.");
+  await expect(a.status).toContainText("Someone else changed this cell to $50.00");
+  await a.key("Escape");
+  await expect(a.cell(2, F)).toHaveText("$50.00");
+  await expect(b.cell(2, F)).toHaveText("$50.00");
+
+  // Again, but A keeps typing and Enter saves A's value for both.
+  await a.key("F2");
+  await b.go(2, F);
+  await b.type("60");
+  await expect(notice).toContainText("$60.00");
+  await a.editor.fill("70");
+  await a.key("Enter");
+  await expect(a.cell(2, F)).toHaveText("$70.00");
+  await expect(b.cell(2, F)).toHaveText("$70.00");
+
+  expect(errors.flat(), "console errors").toEqual([]);
+});

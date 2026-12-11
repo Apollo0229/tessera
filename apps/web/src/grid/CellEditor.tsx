@@ -5,6 +5,8 @@ type CellEditorProps = {
   def: ColumnDef;
   text: string;
   error: string | null;
+  /** Something to know that isn't a mistake, e.g. someone else editing the same cell. */
+  notice: string | null;
   /** Accessible name, e.g. "Amount, row 12". */
   label: string;
   top: number;
@@ -26,7 +28,7 @@ type CellEditorProps = {
  * cancels. List columns suggest their allowed values. Text starting with = is a
  * formula: shown left-aligned in a wider box.
  */
-export function CellEditor({ def, text, error, label, top, left, width, height, limit, onChange, onCommit, onCancel, onBlur }: CellEditorProps) {
+export function CellEditor({ def, text, error, notice, label, top, left, width, height, limit, onChange, onCommit, onCancel, onBlur }: CellEditorProps) {
   const input = useRef<HTMLInputElement>(null);
   const id = useId();
   const formula = text.trimStart().startsWith("=");
@@ -68,7 +70,7 @@ export function CellEditor({ def, text, error, label, top, left, width, height, 
         onBlur={onBlur}
         aria-label={label}
         aria-invalid={error ? true : undefined}
-        aria-describedby={error ? `${id}-error` : undefined}
+        aria-describedby={[error && `${id}-error`, notice && `${id}-notice`].filter(Boolean).join(" ") || undefined}
         list={def.options && !formula ? `${id}-options` : undefined}
         spellCheck={false}
         autoComplete="off"
@@ -83,6 +85,11 @@ export function CellEditor({ def, text, error, label, top, left, width, height, 
             <option key={option} value={option} />
           ))}
         </datalist>
+      )}
+      {notice && (
+        <p id={`${id}-notice`} className="mt-1 w-max max-w-80 rounded-md bg-amber-100 px-2 py-1 text-xs text-amber-950 shadow-lg ring-1 ring-amber-300">
+          {notice}
+        </p>
       )}
       {error && (
         <p id={`${id}-error`} className="mt-1 w-max max-w-80 rounded-md bg-rose-600 px-2 py-1 text-xs text-white shadow-lg">

@@ -65,3 +65,14 @@ test("keyboard only: every control is reachable and the grid is one tab stop", a
   expect(stops.filter((s) => s.startsWith("grid:"))).toHaveLength(1);
   expect(stops.some((s) => s.includes("10K rows"))).toBe(true);
 });
+
+test("the note shown when someone else is editing the same cell", async ({ context, sheet, page }) => {
+  await sheet.open("#room=a11y-clash");
+  const other = await new Sheet(await context.newPage(), "other").open("#room=a11y-clash");
+  await sheet.go(1, COL.amount);
+  await sheet.key("F2");
+  await other.go(1, COL.amount);
+  await other.key("F2");
+  await expect(page.locator("[id$='-notice']")).toBeVisible();
+  expect(await scan(page)).toEqual([]);
+});
