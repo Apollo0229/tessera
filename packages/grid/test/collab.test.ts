@@ -78,6 +78,24 @@ describe("bindEditStore", () => {
     bindEditStore(store, cells);
     expect(store.read(3, AMOUNT)).toBe(7);
   });
+
+  it("shares edits made before binding, without overriding the document", () => {
+    const doc = new Y.Doc();
+    const cells = doc.getMap<CellInput>("cells");
+    cells.set(cellKey(3, AMOUNT), 7);
+    const store = new EditStore(dataset);
+    store.apply([
+      { row: 3, col: AMOUNT, value: 1 },
+      { row: 5, col: AMOUNT, value: 2 },
+      { row: 6, col: AMOUNT, value: null },
+    ]);
+    bindEditStore(store, cells);
+    expect(cells.get(cellKey(3, AMOUNT))).toBe(7);
+    expect(store.read(3, AMOUNT)).toBe(7);
+    expect(cells.get(cellKey(5, AMOUNT))).toBe(2);
+    expect(cells.has(cellKey(6, AMOUNT))).toBe(true);
+    expect(cells.get(cellKey(6, AMOUNT))).toBeNull();
+  });
 });
 
 describe("BroadcastProvider", () => {

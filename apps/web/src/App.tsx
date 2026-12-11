@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditStore, generateDataset, History, randomUser, type PeerUser, type Presence } from "@tessera/grid";
 import { PresenceBar } from "./collab/PresenceBar.tsx";
-import { CollabSession, roomFromLocation, serverFromLocation, type CollabSnapshot } from "./collab/session.ts";
+import { roomFromLocation, serverFromLocation } from "./collab/location.ts";
+import type { CollabSession, CollabSnapshot } from "./collab/session.ts";
 import { Grid, type GridHandle, type SortState } from "./grid/Grid.tsx";
 import { connectFormulas, type RecalcStats } from "./formulas/formulaClient.ts";
 import { FpsMeter } from "./perf/FpsMeter.tsx";
@@ -53,10 +54,17 @@ export function App() {
   const [serverUrl] = useState(serverFromLocation);
   const [session, setSession] = useState<CollabSession | null>(null);
   useEffect(() => {
-    const next = new CollabSession(edits, { room, user, serverUrl });
-    setSession(next);
+    // Loaded after the grid's first paint: Yjs and its providers stay out of the main bundle.
+    let next: CollabSession | null = null;
+    let cancelled = false;
+    void import("./collab/session.ts").then(({ CollabSession }) => {
+      if (cancelled) return;
+      next = new CollabSession(edits, { room, user, serverUrl });
+      setSession(next);
+    });
     return () => {
-      next.destroy();
+      cancelled = true;
+      next?.destroy();
       setSession(null);
     };
   }, [edits, room, user, serverUrl]);
