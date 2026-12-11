@@ -195,7 +195,7 @@ export function App() {
         />
       </main>
 
-      <details className="text-xs text-slate-500">
+      <details className="text-xs text-slate-600">
         <summary className="cursor-pointer select-none font-medium text-slate-600">Keyboard shortcuts</summary>
         <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
           <dt className="font-mono">Arrows, Page Up/Down, Home/End, Ctrl+Home/End</dt>
@@ -219,7 +219,7 @@ export function App() {
         </dl>
       </details>
 
-      <details className="-mt-2 text-xs text-slate-500">
+      <details className="-mt-2 text-xs text-slate-600">
         <summary className="cursor-pointer select-none font-medium text-slate-600">Formulas</summary>
         <div className="mt-2 space-y-2">
           <p>
@@ -261,7 +261,7 @@ function ToolButton({ children, ...props }: React.ButtonHTMLAttributes<HTMLButto
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <span className="text-xs text-slate-500">
+    <span className="text-xs text-slate-600">
       {label} <span className="font-mono font-semibold text-slate-800">{value}</span>
     </span>
   );

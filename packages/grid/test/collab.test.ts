@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { bindEditStore, cellKey } from "../src/collab/binding.ts";
 import { BroadcastProvider } from "../src/collab/broadcast.ts";
-import { intervalsContain, randomUser, rowIntervals, selectionRows } from "../src/collab/presence.ts";
+import { PEER_COLORS, intervalsContain, randomUser, rowIntervals, selectionRows } from "../src/collab/presence.ts";
 import { generateDataset, getBaseValue } from "../src/dataset.ts";
 import { EditStore, History, REMOTE } from "../src/edits.ts";
 import type { CellInput } from "../src/values.ts";
@@ -188,5 +188,20 @@ describe("presence helpers", () => {
     const user = randomUser(() => 0);
     expect(user.name).toBe("Amber Heron");
     expect(user.color).toMatch(/^#[0-9a-f]{6}$/);
+  });
+});
+
+describe("peer colors", () => {
+  /** WCAG relative luminance of a #rrggbb color. */
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255;
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+
+  it.each(PEER_COLORS)("white initials on %s meet 4.5:1", (color) => {
+    expect(1.05 / (luminance(color) + 0.05)).toBeGreaterThanOrEqual(4.5);
   });
 });

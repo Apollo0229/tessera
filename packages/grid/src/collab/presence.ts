@@ -55,7 +55,8 @@ export function selectionRows(order: Uint32Array | null, top: number, bottom: nu
 const ADJECTIVES = ["Amber", "Azure", "Coral", "Golden", "Indigo", "Jade", "Lilac", "Ruby", "Sage", "Teal", "Copper", "Violet"];
 const ANIMALS = ["Heron", "Otter", "Fox", "Lynx", "Finch", "Badger", "Marten", "Wren", "Ibex", "Puffin", "Hare", "Koi"];
 /** Distinct, readable on white, and none close to the grid's own indigo. */
-export const PEER_COLORS = ["#e11d48", "#ea580c", "#ca8a04", "#16a34a", "#0d9488", "#0284c7", "#c026d3", "#9333ea"];
+/** Dark enough for white text (4.5:1 or more), and distinct from each other. */
+export const PEER_COLORS = ["#be123c", "#c2410c", "#a16207", "#15803d", "#0f766e", "#0369a1", "#a21caf", "#7e22ce"];
 
 /** A random name and color for someone who hasn't chosen one. */
 export function randomUser(random: () => number = Math.random): PeerUser {

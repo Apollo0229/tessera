@@ -112,6 +112,7 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
   const idPrefix = useId();
   const editsVersion = useSyncExternalStore(edits.subscribe, () => edits.version);
   const [scrollTop, setScrollTop] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const [size, setSize] = useState({ width: 0, height: 0 });
   // Row 0 is the header; data rows are 1-based in grid coordinates.
   const [active, setActive] = useState<Cell>({ row: 1, col: 0 });
@@ -644,124 +645,133 @@ export function Grid({ dataset, edits, history, order, sort, pendingSortCol, onS
       {/* A visual aid: the same information reaches screen readers through the cell itself. */}
       <div aria-hidden className="mb-2 flex items-center gap-2 font-mono text-xs">
         <span className="w-24 shrink-0 rounded-md border border-slate-300 bg-white px-2 py-1.5 text-center font-semibold text-slate-700">{address}</span>
-        <span className="font-serif text-sm italic text-slate-400">fx</span>
+        <span className="font-serif text-sm italic text-slate-600">fx</span>
         <span className="min-w-0 flex-1 truncate rounded-md border border-slate-300 bg-white px-2 py-1.5 text-slate-800">{contents || "\u00a0"}</span>
       </div>
-      <div
-        ref={scrollRef}
-        role="grid"
-        tabIndex={0}
-        aria-label={`Payments, ${rowCount.toLocaleString("en-US")} rows`}
-        aria-rowcount={rowCount + 1}
-        aria-colcount={columns.length}
-        aria-multiselectable
-        aria-activedescendant={editing ? undefined : cellId(active)}
-        onKeyDown={onKeyDown}
-        onPointerDown={onPointerDown}
-        onPointerMove={onPointerMove}
-        onPointerUp={endDrag}
-        onPointerCancel={endDrag}
-        onDoubleClick={onDoubleClick}
-        onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
-        className="relative min-h-0 flex-1 select-none overflow-auto overscroll-contain rounded-xl border border-slate-200 bg-white outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-      >
-        {/* The visible layer sticks to the top; the spacer below it supplies the scroll range. */}
-        <div role="presentation" className="sticky top-0 overflow-hidden" style={{ height: size.height, width: layerWidth, contain: "strict" }}>
-          <div
-            role="row"
-            aria-rowindex={1}
-            className="absolute top-0 left-0 z-10 flex border-b border-slate-200 bg-slate-50/95 backdrop-blur"
-            style={{ height: HEADER_HEIGHT, width: layerWidth }}
-          >
-            {columns.map((def, col) => {
-              const isActive = active.row === 0 && active.col === col;
-              const direction = sort?.col === col ? sort.direction : null;
-              return (
-                <div
-                  key={def.key}
-                  id={cellId({ row: 0, col })}
-                  role="columnheader"
-                  aria-colindex={col + 1}
-                  aria-sort={ariaSort(col)}
-                  data-row={0}
-                  data-col={col}
-                  className={`flex shrink-0 cursor-pointer items-center gap-1 px-3 text-xs font-semibold uppercase tracking-wide text-slate-600 hover:bg-slate-100 ${
-                    isNumericColumn(def) ? "justify-end" : ""
-                  } ${isActive ? "outline-2 -outline-offset-2 outline-indigo-500" : ""}`}
-                  style={{ width: def.width }}
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          role="grid"
+          tabIndex={0}
+          aria-label={`Payments, ${rowCount.toLocaleString("en-US")} rows`}
+          aria-rowcount={rowCount + 1}
+          aria-colcount={columns.length}
+          aria-multiselectable
+          aria-activedescendant={editing ? undefined : cellId(active)}
+          onKeyDown={onKeyDown}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onDoubleClick={onDoubleClick}
+          onScroll={(event) => {
+            setScrollTop(event.currentTarget.scrollTop);
+            setScrollLeft(event.currentTarget.scrollLeft);
+          }}
+          className="relative h-full select-none overflow-auto overscroll-contain rounded-xl border border-slate-200 bg-white outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+        >
+          {/* The visible layer sticks to the top; the spacer below it supplies the scroll range. */}
+          <div role="presentation" className="sticky top-0 overflow-hidden" style={{ height: size.height, width: layerWidth, contain: "strict" }}>
+            <div
+              role="row"
+              aria-rowindex={1}
+              className="absolute top-0 left-0 z-10 flex border-b border-slate-200 bg-slate-50/95 backdrop-blur"
+              style={{ height: HEADER_HEIGHT, width: layerWidth }}
+            >
+              {columns.map((def, col) => {
+                const isActive = active.row === 0 && active.col === col;
+                const direction = sort?.col === col ? sort.direction : null;
+                return (
+                  <div
+                    key={def.key}
+                    id={cellId({ row: 0, col })}
+                    role="columnheader"
+                    aria-colindex={col + 1}
+                    aria-sort={ariaSort(col)}
+                    data-row={0}
+                    data-col={col}
+                    className={`flex shrink-0 cursor-pointer items-center gap-1 px-3 text-xs font-semibold uppercase tracking-wide text-slate-600 hover:bg-slate-100 ${
+                      isNumericColumn(def) ? "justify-end" : ""
+                    } ${isActive ? "outline-2 -outline-offset-2 outline-indigo-500" : ""}`}
+                    style={{ width: def.width }}
+                  >
+                    <span className="font-mono text-[10px] font-normal text-slate-500">{columnLetter(col)}</span>
+                    {def.title}
+                    <span aria-hidden className="w-3 text-indigo-600">
+                      {pendingSortCol === col ? <Spinner /> : direction === "asc" ? "↑" : direction === "desc" ? "↓" : ""}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div role="presentation" className="absolute left-0 top-0 will-change-transform" style={{ transform: `translateY(${layerOffset}px)` }}>
+              {rows.map((v, i) => {
+                const gridRow = v + 1;
+                const inRange = multi && gridRow >= range.top && gridRow <= range.bottom;
+                return (
+                  <Row
+                    key={i < viewport.last - viewport.first ? v % slots : "active"}
+                    view={v}
+                    stored={order ? order[v]! : v}
+                    top={(v - anchor) * ROW_HEIGHT}
+                    activeCol={activeView === v && !editing ? active.col : -1}
+                    selLeft={inRange ? range.left : -1}
+                    selRight={inRange ? range.right : -1}
+                    dataset={dataset}
+                    edits={edits}
+                    editsVersion={editsVersion}
+                    width={layerWidth}
+                    idPrefix={idPrefix}
+                    peerCells={peerCells.get(v) ?? NO_PEER_CELLS}
+                  />
+                );
+              })}
+              {tags.map(({ view, col, peer }) => (
+                <span
+                  key={peer.id}
+                  aria-hidden
+                  className="pointer-events-none absolute z-10 whitespace-nowrap rounded-t px-1.5 text-[10px] font-semibold leading-4 text-white"
+                  style={{ top: (view - anchor) * ROW_HEIGHT - 16, left: lefts[col]!, backgroundColor: peer.user.color }}
                 >
-                  <span className="font-mono text-[10px] font-normal text-slate-400">{columnLetter(col)}</span>
-                  {def.title}
-                  <span aria-hidden className="w-3 text-indigo-600">
-                    {pendingSortCol === col ? <Spinner /> : direction === "asc" ? "↑" : direction === "desc" ? "↓" : ""}
-                  </span>
-                </div>
-              );
-            })}
+                  {peer.user.name}
+                  {peer.editing ? " · editing" : ""}
+                </span>
+              ))}
+            </div>
           </div>
-
-          <div role="presentation" className="absolute left-0 top-0 will-change-transform" style={{ transform: `translateY(${layerOffset}px)` }}>
-            {rows.map((v, i) => {
-              const gridRow = v + 1;
-              const inRange = multi && gridRow >= range.top && gridRow <= range.bottom;
-              return (
-                <Row
-                  key={i < viewport.last - viewport.first ? v % slots : "active"}
-                  view={v}
-                  stored={order ? order[v]! : v}
-                  top={(v - anchor) * ROW_HEIGHT}
-                  activeCol={activeView === v && !editing ? active.col : -1}
-                  selLeft={inRange ? range.left : -1}
-                  selRight={inRange ? range.right : -1}
-                  dataset={dataset}
-                  edits={edits}
-                  editsVersion={editsVersion}
-                  width={layerWidth}
-                  idPrefix={idPrefix}
-                  peerCells={peerCells.get(v) ?? NO_PEER_CELLS}
-                />
-              );
-            })}
-            {tags.map(({ view, col, peer }) => (
-              <span
-                key={peer.id}
-                aria-hidden
-                className="pointer-events-none absolute z-10 whitespace-nowrap rounded-t px-1.5 text-[10px] font-semibold leading-4 text-white"
-                style={{ top: (view - anchor) * ROW_HEIGHT - 16, left: lefts[col]!, backgroundColor: peer.user.color }}
-              >
-                {peer.user.name}
-                {peer.editing ? " · editing" : ""}
-              </span>
-            ))}
-          </div>
-
-          {editing && editingDef && (
-            <CellEditor
-              key={`${editing.row}:${editing.col}`}
-              def={editingDef}
-              text={editing.text}
-              error={editing.error}
-              label={`${editingDef.title}, row ${editing.row.toLocaleString("en-US")}`}
-              top={HEADER_HEIGHT + (editing.row - 1) * ROW_HEIGHT - viewport.realTop}
-              left={lefts[editing.col]!}
-              width={editingDef.width}
-              height={ROW_HEIGHT}
-              limit={layerWidth}
-              onChange={(text) => setEditing({ ...editing, text, error: null })}
-              onCommit={commitEdit}
-              onCancel={cancelEdit}
-              onBlur={onEditorBlur}
-            />
-          )}
+          <div aria-hidden style={{ height: Math.max(0, geometry.scrollHeight - viewportHeight), width: 1 }} />
         </div>
-        <div aria-hidden style={{ height: Math.max(0, geometry.scrollHeight - viewportHeight), width: 1 }} />
+        {/* The editor sits over the grid, not in it: a grid may only contain rows. */}
+        {editing && editingDef && (
+          <div className="pointer-events-none absolute inset-px overflow-hidden rounded-xl">
+            <div className="absolute inset-0 *:pointer-events-auto" style={{ transform: `translateX(${-scrollLeft}px)` }}>
+              <CellEditor
+                key={`${editing.row}:${editing.col}`}
+                def={editingDef}
+                text={editing.text}
+                error={editing.error}
+                label={`${editingDef.title}, row ${editing.row.toLocaleString("en-US")}`}
+                top={HEADER_HEIGHT + (editing.row - 1) * ROW_HEIGHT - viewport.realTop}
+                left={lefts[editing.col]!}
+                width={editingDef.width}
+                height={ROW_HEIGHT}
+                limit={layerWidth}
+                onChange={(text) => setEditing({ ...editing, text, error: null })}
+                onCommit={commitEdit}
+                onCancel={cancelEdit}
+                onBlur={onEditorBlur}
+              />
+            </div>
+          </div>
+        )}
       </div>
 
       <div role="status" aria-live="polite" className="sr-only">
         {message.text}
         {message.n % 2 ? "​" : ""}
       </div>
-      <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 px-1 font-mono text-xs text-slate-500">
+      <p className="mt-2 flex flex-wrap gap-x-4 gap-y-1 px-1 font-mono text-xs text-slate-600">
         <span>
           {active.row === 0
             ? `Header · ${columns[active.col]?.title}`
@@ -845,7 +855,7 @@ const Row = memo(function Row({ view, stored, top, activeCol, selLeft, selRight,
             } ${def.format === "id" || def.format === "date" ? "font-mono text-[13px] text-slate-600" : ""} ${
               selected ? "bg-indigo-100/70" : ""
             } ${activeCol === col ? "bg-indigo-50 outline-2 -outline-offset-2 outline-indigo-500" : ""} ${
-              formula === "error" ? "font-medium text-rose-600" : formula === "pending" ? "text-slate-400" : ""
+              formula === "error" ? "font-medium text-rose-700" : formula === "pending" ? "text-slate-500" : ""
             }`}
             style={{ width: def.width, ...(peerCells.length ? peerStyle(peerCells, col) : undefined) }}
           >
