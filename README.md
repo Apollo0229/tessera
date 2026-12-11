@@ -2,13 +2,13 @@
 
 A million-row data grid in the browser that you edit like a spreadsheet, with formulas computed in a background thread and real-time editing together, built to stay smooth, keyboard-friendly and screen-reader friendly at that size.
 
-> Work in progress. The grid, editing, formulas and collaboration are in place; end-to-end tests and launch polish are next.
+> Work in progress. The grid, editing, formulas, collaboration and the test suite are in place; launch polish is next.
 
 ## What works today
 
 - **1,000,000 rows, about 27 in the DOM.** Only the rows on screen (plus a few above and below) exist as elements. Row elements are reused as the window moves, so scrolling rewrites text instead of creating and destroying nodes.
 - **Past the browser height limit.** A million 32 px rows need 32 million pixels, more than browsers allow for one element. Tessera caps the scroll area at 8 million pixels and maps the scrollbar onto the full content (4:1 at a million rows); at smaller sizes scrolling is native.
-- **Sorting off the main thread.** Clicking a header (or pressing Enter on it) copies just that column to a Web Worker and transfers the resulting row order back. Text columns use a linear-time counting sort; numbers use a stable comparison sort. The page keeps scrolling while it runs.
+- **Sorting off the main thread.** Clicking a header (or pressing Enter on it) copies just that column to a Web Worker and transfers the resulting row order back. Text columns use a linear-time counting sort; numbers use a stable LSD radix sort on the bits of each float (four 16-bit passes, skipping passes where every row has the same digit). The page keeps scrolling while it runs.
 - **Keyboard and screen readers.** Follows the WAI-ARIA data grid pattern: one tab stop, `aria-activedescendant`, `aria-rowcount`/`aria-rowindex` for the full million, `aria-sort` on the sorted header. Arrows, Page Up/Down, Home/End, Ctrl+Home/End (Cmd on macOS). The active row stays in the DOM even when scrolled away, so assistive tech never points at a missing element.
 - **Columnar, typed storage.** Each numeric column is one `Float64Array`; repeated text is dictionary-encoded into `Uint16Array` codes. A million rows take about 56 MB and no per-row objects.
 - **Spreadsheet-style editing.** Type to replace a cell, or Enter / F2 / double-click to edit it; Enter and Tab save and move, Escape cancels. Every column validates what it accepts (dates, money, whole numbers with limits, fixed lists) and explains a rejected value in place, announced to screen readers too.
@@ -20,8 +20,11 @@ A million-row data grid in the browser that you edit like a spreadsheet, with fo
 - **References follow payments, not screen rows.** Row numbers in formulas are payment numbers (`F12` is the amount of PAY-0000012), so sorting never changes what a formula means. Ctrl+D fills down, and copy/paste inside the grid keeps formulas, moving relative references as a spreadsheet does. A formula bar shows the active cell's address and formula.
 - **Editing together, live.** Open the sheet in another tab and both edit at once: edits, formulas, cursors and selections appear in each other's view as they happen, with a colored ring and name tag per person. Click someone in the presence bar to jump to their cell; arrivals and departures are announced to screen readers. Cursors are shared in record positions, so they land on the right payment even when each person has sorted differently.
 - **Conflict-free merging (Yjs CRDT).** The edit layer is a shared Yjs map that the grid's edit store stays bound to. Two people changing the same cell end up with the same value on every screen; edits made while offline (there's an Online/Offline switch) merge on reconnect, in both directions. IndexedDB keeps the sheet in the browser, so offline work survives a reload.
+- **Told when you clash.** If someone else has an editor open on your cell, a note says so. If they save first, the note shows their value: Enter replaces it with yours, Escape keeps theirs. Nothing is overwritten silently.
 - **Undo that only undoes you.** Each person's history holds only their own actions, and undo never overwrites a cell someone else has changed since; it keeps their value and says so ("Kept 1 cell someone else changed since").
 - **No server needed in one browser.** Tabs sync directly over a BroadcastChannel, which is why the static demo collaborates. Different browsers or machines sync through the small server in `apps/server` (the standard y-websocket protocol on Yjs 13); point the app at it with `?sync=ws://host:1234` or `VITE_SYNC_URL`.
+- **Tested in a real browser.** 24 Playwright tests drive the built app the way a person would (keyboard, mouse, clipboard, several tabs at once), and axe scans each state for WCAG 2.2 AA problems. They run in CI on every pull request, next to 126 unit tests.
+- **Small first load.** Yjs and the collaboration providers load after the grid's first paint; the sync-server client loads only when a server is configured.
 - **Live FPS meter** and timings for data generation and sorting, so the numbers are visible, not claimed.
 
 The data is a fictional payments ledger generated from a fixed seed, so every visitor and every collaborator sees the same rows; only the edits are shared.
@@ -33,7 +36,8 @@ Headless Microsoft Edge, 1440 × 900, software rendering (no GPU), production bu
 | Scenario | Result |
 | --- | --- |
 | Generate 1,000,000 rows | about 80 ms |
-| Sort 1,000,000 amounts (worker) | 300–850 ms depending on machine load; the page stays responsive |
+| Sort 1,000,000 amounts (worker) | about 40 ms in the worker, 95 ms from click to sorted; no frame over 17 ms meanwhile (was 300–850 ms with a comparison sort) |
+| Main bundle | 269 KB, 87 KB gzipped (collaboration loads separately: 87 KB, 26 KB gzipped) |
 | Wheel-style scrolling, 100 px per frame | 60 FPS, about 5.4 ms of main-thread work per frame |
 | Scrollbar drag, about 2,800 rows per frame | 60 FPS, about 7.5 ms per frame; 50–55 FPS on a busier day |
 | `=SUM(F:F)`, `=COUNTIF(H:H, "Flagged")`, `=SUMIF(…)` over 1,000,000 rows (worker) | 3–11 ms each |
@@ -50,7 +54,8 @@ packages/grid   framework-free engine (unit-tested): dataset, value parsing, edi
                 formula parser and incremental recalculation engine, Yjs binding, tab-to-tab sync,
                 presence helpers
 apps/web        React 19 demo: the grid, cell editor and formula bar, the sort and formula
-                workers, the collaboration session and presence bar, the FPS meter
+                workers, the collaboration session and presence bar, the FPS meter;
+                e2e/ holds the Playwright and axe browser tests
 apps/server     optional sync server for collaborating across machines (Node, ws, Yjs)
 ```
 
@@ -60,6 +65,7 @@ apps/server     optional sync server for collaborating across machines (Node, ws
 npm install
 npm run dev        # http://localhost:5173
 npm test           # engine and server tests
+npm run build && npm run e2e -w @tessera/web   # browser tests (Playwright + axe)
 npm run typecheck
 npm run build
 ```
@@ -71,13 +77,15 @@ npm start -w @tessera/server              # ws://localhost:1234 (PORT and HOST t
 # then open http://localhost:5173/?sync=ws://localhost:1234
 ```
 
+The browser tests need a browser: run `npx playwright install chromium` once, or use one you have with `PW_CHANNEL=msedge` (or `chrome`).
+
 ## Roadmap
 
 1. ~~Cell editing, undo/redo, copy and paste (including from Excel)~~ Done
 2. ~~Formulas computed in a worker~~ Done
 3. ~~Real-time multi-user editing with Yjs: live cursors and selections, offline edits that merge on reconnect, per-user undo~~ Done
-4. End-to-end and accessibility tests (Playwright, axe)
-5. Faster numeric sort (radix) and the 60 FPS scrollbar-drag case
+4. ~~End-to-end and accessibility tests (Playwright, axe), radix sort, smaller first load, clash warnings~~ Done
+5. Launch: public repository, live demo on GitHub Pages, a hosted sync server
 
 ## License
 

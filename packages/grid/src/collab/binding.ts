@@ -33,6 +33,14 @@ export function bindEditStore(store: EditStore, cells: Y.Map<CellInput>): () => 
   cells.forEach((value, key) => existing.push({ ...parseKey(key), value }));
   if (existing.length) store.apply(existing, REMOTE);
 
+  // Edits made before binding (the app loads collaboration after the grid) join the document.
+  const local = store.changes().filter(({ row, col }) => !cells.has(cellKey(row, col)));
+  if (local.length) {
+    doc.transact(() => {
+      for (const { row, col, value } of local) if (value !== undefined) cells.set(cellKey(row, col), value);
+    }, origin);
+  }
+
   const stopStore = store.subscribeChanges((changes, from) => {
     if (from === REMOTE) return;
     doc.transact(() => {

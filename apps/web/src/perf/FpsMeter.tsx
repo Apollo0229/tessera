@@ -30,11 +30,11 @@ export function FpsMeter() {
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  const color = stats.fps >= 55 ? "text-emerald-600" : stats.fps >= 40 ? "text-amber-600" : "text-rose-600";
+  const color = stats.fps >= 55 ? "text-emerald-700" : stats.fps >= 40 ? "text-amber-700" : "text-rose-700";
   return (
-    <span className="inline-flex items-baseline gap-1.5 font-mono text-xs text-slate-500" title="Measured with requestAnimationFrame">
+    <span className="inline-flex items-baseline gap-1.5 font-mono text-xs text-slate-600" title="Measured with requestAnimationFrame">
       <span className={`text-base font-semibold tabular-nums ${color}`}>{stats.fps}</span> FPS
-      <span className="text-slate-400">· slowest frame {stats.worst} ms</span>
+      <span>· slowest frame {stats.worst} ms</span>
     </span>
   );
 }

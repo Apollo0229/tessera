@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditStore, generateDataset, History, randomUser, type PeerUser, type Presence } from "@tessera/grid";
 import { PresenceBar } from "./collab/PresenceBar.tsx";
-import { CollabSession, roomFromLocation, serverFromLocation, type CollabSnapshot } from "./collab/session.ts";
+import { roomFromLocation, serverFromLocation } from "./collab/location.ts";
+import type { CollabSession, CollabSnapshot } from "./collab/session.ts";
 import { Grid, type GridHandle, type SortState } from "./grid/Grid.tsx";
 import { connectFormulas, type RecalcStats } from "./formulas/formulaClient.ts";
 import { FpsMeter } from "./perf/FpsMeter.tsx";
@@ -53,10 +54,17 @@ export function App() {
   const [serverUrl] = useState(serverFromLocation);
   const [session, setSession] = useState<CollabSession | null>(null);
   useEffect(() => {
-    const next = new CollabSession(edits, { room, user, serverUrl });
-    setSession(next);
+    // Loaded after the grid's first paint: Yjs and its providers stay out of the main bundle.
+    let next: CollabSession | null = null;
+    let cancelled = false;
+    void import("./collab/session.ts").then(({ CollabSession }) => {
+      if (cancelled) return;
+      next = new CollabSession(edits, { room, user, serverUrl });
+      setSession(next);
+    });
     return () => {
-      next.destroy();
+      cancelled = true;
+      next?.destroy();
       setSession(null);
     };
   }, [edits, room, user, serverUrl]);
@@ -195,7 +203,7 @@ export function App() {
         />
       </main>
 
-      <details className="text-xs text-slate-500">
+      <details className="text-xs text-slate-600">
         <summary className="cursor-pointer select-none font-medium text-slate-600">Keyboard shortcuts</summary>
         <dl className="mt-2 grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1">
           <dt className="font-mono">Arrows, Page Up/Down, Home/End, Ctrl+Home/End</dt>
@@ -219,7 +227,7 @@ export function App() {
         </dl>
       </details>
 
-      <details className="-mt-2 text-xs text-slate-500">
+      <details className="-mt-2 text-xs text-slate-600">
         <summary className="cursor-pointer select-none font-medium text-slate-600">Formulas</summary>
         <div className="mt-2 space-y-2">
           <p>
@@ -261,7 +269,7 @@ function ToolButton({ children, ...props }: React.ButtonHTMLAttributes<HTMLButto
 
 function Stat({ label, value }: { label: string; value: string }) {
   return (
-    <span className="text-xs text-slate-500">
+    <span className="text-xs text-slate-600">
       {label} <span className="font-mono font-semibold text-slate-800">{value}</span>
     </span>
   );

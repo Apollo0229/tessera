@@ -77,3 +77,41 @@ describe("sortInput", () => {
     expect(original.values[500]).not.toBe(-1);
   });
 });
+
+describe("sortByNumber matches a comparison sort", () => {
+  /** The straightforward definition: by value, ties by row, empties last. */
+  const reference = (values: Float64Array, direction: "asc" | "desc") => {
+    const sign = direction === "asc" ? 1 : -1;
+    return [...values.keys()].sort((a, b) => {
+      const [x, y] = [values[a]!, values[b]!];
+      if (x !== x || y !== y) return x !== x && y !== y ? a - b : x !== x ? 1 : -1;
+      return (x - y) * sign || a - b;
+    });
+  };
+  let seed = 12345;
+  const random = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
+
+  const cases: Record<string, () => number> = {
+    "amounts with cents": () => Math.round(random() * 1e7) / 100,
+    "signed, with many ties": () => Math.floor(random() * 21) - 10,
+    "tiny, huge and special": () =>
+      [0, -0, NaN, Infinity, -Infinity, Number.MIN_VALUE, -Number.MIN_VALUE, Number.MAX_VALUE, 1e-300, -1e300, 0.1, -0.1][Math.floor(random() * 12)]!,
+    "wide range": () => (random() - 0.5) * 10 ** Math.floor(random() * 40 - 20),
+    "integers only (skips the low passes)": () => Math.floor(random() * 1000),
+  };
+
+  for (const [name, next] of Object.entries(cases)) {
+    it(name, () => {
+      const values = Float64Array.from({ length: 5000 }, next);
+      expect([...sortByNumber(values, "asc")]).toEqual(reference(values, "asc"));
+      expect([...sortByNumber(values, "desc")]).toEqual(reference(values, "desc"));
+    });
+  }
+
+  it("handles empty input, one row and all-empty columns", () => {
+    expect([...sortByNumber(new Float64Array(0), "asc")]).toEqual([]);
+    expect([...sortByNumber(new Float64Array([4]), "desc")]).toEqual([0]);
+    expect([...sortByNumber(new Float64Array([NaN, NaN, NaN]), "asc")]).toEqual([0, 1, 2]);
+    expect([...sortByNumber(new Float64Array([7, 7, 7]), "desc")]).toEqual([0, 1, 2]);
+  });
+});

@@ -1,7 +1,7 @@
 import * as Y from "yjs";
 import { Awareness } from "y-protocols/awareness";
 import { IndexeddbPersistence } from "y-indexeddb";
-import { WebsocketProvider } from "y-websocket";
+import type { WebsocketProvider } from "y-websocket";
 import { bindEditStore, BroadcastProvider, type CellInput, type EditStore, type PeerUser, type Presence } from "@tessera/grid";
 
 /** Someone else in the room. `id` is their Yjs client id, unique per tab. */
@@ -38,6 +38,7 @@ export class CollabSession {
   #snapshot: CollabSnapshot;
   #user: PeerUser;
   #lastPresence = "";
+  #destroyed = false;
 
   constructor(edits: EditStore, options: { room: string; user: PeerUser; serverUrl: string | null }) {
     const name = `tessera:${options.room}:${edits.dataset.rowCount}`;
@@ -54,13 +55,24 @@ export class CollabSession {
     this.#tabs = new BroadcastProvider(this.doc, this.awareness, name);
     this.#tabs.connect();
 
-    if (options.serverUrl) {
-      this.#server = new WebsocketProvider(options.serverUrl, name, this.doc, { awareness: this.awareness });
-      this.#server.on("status", ({ status }: { status: string }) =>
-        this.#update({ server: status === "connected" ? "connected" : status === "connecting" ? "connecting" : "disconnected" }),
-      );
-    }
+    if (options.serverUrl) void this.#connectServer(options.serverUrl, name);
     window.addEventListener("pagehide", this.#leave);
+  }
+
+  /** The server client is loaded only when a server is configured, keeping it out of the main bundle. */
+  async #connectServer(url: string, name: string): Promise<void> {
+    let WebsocketProviderClass: typeof WebsocketProvider;
+    try {
+      ({ WebsocketProvider: WebsocketProviderClass } = await import("y-websocket"));
+    } catch {
+      this.#update({ server: "disconnected" });
+      return;
+    }
+    if (this.#destroyed) return;
+    this.#server = new WebsocketProviderClass(url, name, this.doc, { awareness: this.awareness, connect: this.#snapshot.online });
+    this.#server.on("status", ({ status }: { status: string }) =>
+      this.#update({ server: status === "connected" ? "connected" : status === "connecting" ? "connecting" : "disconnected" }),
+    );
   }
 
   get snapshot(): CollabSnapshot {
@@ -94,6 +106,7 @@ export class CollabSession {
   }
 
   destroy(): void {
+    this.#destroyed = true;
     window.removeEventListener("pagehide", this.#leave);
     this.#leave();
     this.awareness.off("change", this.#onAwareness);
@@ -124,17 +137,4 @@ export class CollabSession {
     this.#snapshot = { ...this.#snapshot, ...change };
     for (const listener of this.#listeners) listener();
   }
-}
-
-/** The room comes from the address (#room=name), so a link opens the same sheet. */
-export function roomFromLocation(): string {
-  const match = /(?:^|[#&])room=([\w-]{1,40})/.exec(window.location.hash);
-  return match?.[1] ?? "demo";
-}
-
-/** A sync server for other machines, if one is configured: ?sync=ws://host:port, or VITE_SYNC_URL at build time. */
-export function serverFromLocation(): string | null {
-  const fromQuery = new URLSearchParams(window.location.search).get("sync");
-  const url = fromQuery ?? (import.meta.env["VITE_SYNC_URL"] as string | undefined) ?? null;
-  return url && /^wss?:\/\//.test(url) ? url : null;
 }

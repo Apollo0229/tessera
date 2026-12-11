@@ -66,7 +66,7 @@ export function PresenceBar({ user, room, snapshot, serverUrl, onToggleOnline, o
 
       <span>{status}</span>
       {serverUrl && <span className="font-mono">server {server}</span>}
-      <span className="font-mono text-slate-400">room {room}</span>
+      <span className="font-mono text-slate-600">room {room}</span>
       <a href={window.location.href} target="_blank" rel="noopener" className="font-medium text-indigo-700 underline-offset-2 hover:underline">
         Open another tab ↗
       </a>
@@ -85,12 +85,12 @@ function PeerButton({ peer, onJump }: { peer: Peer; onJump: PresenceBarProps["on
       type="button"
       disabled={!peer.cursor}
       onClick={() => peer.cursor && onJump(peer.cursor.row, peer.cursor.col)}
-      aria-label={where ? `${label}. Go to their cell.` : label}
       title={label}
       className="flex size-7 items-center justify-center rounded-full text-[11px] font-bold text-white ring-2 ring-white disabled:cursor-default"
       style={{ backgroundColor: peer.user.color }}
     >
-      {initials(peer.user.name)}
+      <span aria-hidden>{initials(peer.user.name)}</span>
+      <span className="sr-only">{where ? `${label}. Go to their cell.` : label}</span>
     </button>
   );
 }
