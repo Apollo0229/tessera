@@ -13,10 +13,15 @@ const TYPES: Record<string, string> = {
   ".json": "application/json",
 };
 
+/** Where the app was built to live, as for GitHub Pages (BASE_PATH=/tessera/); "/" by default. */
+export const BASE = process.env.BASE_PATH ?? "/";
+
 /** Serves the built app at http://tessera.test without a web server. */
 export async function serveDist(context: BrowserContext): Promise<void> {
   await context.route("http://tessera.test/**", async (route) => {
     let path = decodeURIComponent(new URL(route.request().url()).pathname);
+    if (!path.startsWith(BASE)) return route.fulfill({ status: 404 });
+    path = `/${path.slice(BASE.length)}`;
     if (path === "/") path = "/index.html";
     const file = normalize(join(DIST, path));
     if (!file.startsWith(normalize(DIST))) return route.fulfill({ status: 403 });
@@ -50,7 +55,7 @@ export class Sheet {
   }
 
   async open(hash = ""): Promise<this> {
-    await this.page.goto(`/${hash}`);
+    await this.page.goto(`${BASE}${hash}`);
     await this.grid.waitFor();
     return this;
   }
