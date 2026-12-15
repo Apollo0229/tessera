@@ -2,9 +2,13 @@
 
 A million-row data grid in the browser that you edit like a spreadsheet, with formulas computed in a background thread and real-time editing together, built to stay smooth, keyboard-friendly and screen-reader friendly at that size.
 
-> Work in progress. The grid, editing, formulas, collaboration and the test suite are in place; launch polish is next.
+**[Live demo](https://apollo0229.github.io/tessera/)** · open it in two tabs side by side to edit together.
 
-## What works today
+![Tessera: a million-row payments grid with a filled-down formula, a selection, and another person's cursor and "editing" tag](docs/screenshot.png)
+
+Things to try: type `=SUM(F:F)` in a cell, click a header to sort a million rows, select a range and press Ctrl+D, drag the scrollbar from top to bottom, or switch one tab Offline, edit in both, and switch it back.
+
+## What it does
 
 - **1,000,000 rows, about 27 in the DOM.** Only the rows on screen (plus a few above and below) exist as elements. Row elements are reused as the window moves, so scrolling rewrites text instead of creating and destroying nodes.
 - **Past the browser height limit.** A million 32 px rows need 32 million pixels, more than browsers allow for one element. Tessera caps the scroll area at 8 million pixels and maps the scrollbar onto the full content (4:1 at a million rows); at smaller sizes scrolling is native.
@@ -79,13 +83,11 @@ npm start -w @tessera/server              # ws://localhost:1234 (PORT and HOST t
 
 The browser tests need a browser: run `npx playwright install chromium` once, or use one you have with `PW_CHANNEL=msedge` (or `chrome`).
 
-## Roadmap
+## Known limits and next ideas
 
-1. ~~Cell editing, undo/redo, copy and paste (including from Excel)~~ Done
-2. ~~Formulas computed in a worker~~ Done
-3. ~~Real-time multi-user editing with Yjs: live cursors and selections, offline edits that merge on reconnect, per-user undo~~ Done
-4. ~~End-to-end and accessibility tests (Playwright, axe), radix sort, smaller first load, clash warnings~~ Done
-5. Launch: public repository, live demo on GitHub Pages, a hosted sync server
+- The public demo has no sync server, so it collaborates between tabs of one browser. Run `apps/server` to edit across machines; it keeps rooms in memory only.
+- Copying out of the grid copies values; formulas are kept only when pasting inside it.
+- Formula references aren't highlighted on the grid while you type them.
 
 ## License
 

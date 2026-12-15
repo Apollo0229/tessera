@@ -1,8 +1,9 @@
 name: Deploy demo to GitHub Pages
 
-# Manual for now: GitHub Pages needs the repository to be public on a free plan.
-# Once it is public, add a `push: branches: [main]` trigger here.
+# Deploys the demo to https://apollo0229.github.io/tessera/ on every push to main.
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -27,6 +28,12 @@ jobs:
         uses: actions/configure-pages@v6
       - run: npm ci
       - run: npm run build
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}/
+      # The same browser tests as CI, against the build that will be published under its sub-path.
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: npm run e2e -w @tessera/web
         env:
           BASE_PATH: ${{ steps.pages.outputs.base_path }}/
       - uses: actions/upload-pages-artifact@v5
